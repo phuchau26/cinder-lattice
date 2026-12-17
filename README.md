@@ -2,7 +2,7 @@
 
 Backend Python cho OptiSigns Fullstack Take-Home Test; hiện kiểm chứng Gemini File Search bằng fixture giả lập, chưa crawl bài thật.
 
-**Kiến trúc:** `src/knowledge_base/store_manager.py` quản lý store; `uploader.py` upload/index; `query.py` hỏi đáp và citations. `scripts/` chứa test kết nối và integration; `tests/` chứa 10 unit tests cùng fixture. `data/articles/` dành cho Markdown tương lai. Scraper, cleaner, assistant và `main.py` vẫn là skeleton.
+**Kiến trúc:** `src/knowledge_base/store_manager.py` quản lý store; `uploader.py` upload/index; `query.py` hỏi đáp và citations. `scripts/` chứa test kết nối và integration; `tests/unit/` chứa pytest tests, `tests/fixtures/` chứa dữ liệu giả lập. `data/articles/` dành cho Markdown tương lai. Scraper, cleaner, assistant và `main.py` vẫn là skeleton.
 
 **Cấu hình và chạy** — Python 3.12, terminal tại gốc repository:
 
@@ -24,13 +24,15 @@ python -m scripts.test_file_search --timeout 180     # API thật, kiểm tra re
 
 **Embedding/chunking:** Gemini quản lý `models/gemini-embedding-2`, không có vector database riêng. Chunk tối đa 200 tokens, overlap 20; API không cung cấp số chunk thực tế nên không báo số lượng ước đoán. Model trả lời đọc từ `GEMINI_MODEL`.
 
-**Kiểm thử offline** — không gọi API hoặc đọc `.env` thật:
+**Kiểm thử offline và CI** — không cần API key, không gọi mạng hoặc đọc `.env` thật:
 
 ```powershell
-python -B -m unittest discover -s tests -p "test_*.py" -v
+python -m pip install -r requirements-dev.txt
+python -m compileall -q main.py src scripts tests
+python -m pytest
 ```
 
-Unit tests bao phủ store reuse, bảo toàn cấu hình, chống upload trùng, timeout/resume, operation error và citations. Integration đã chạy thành công với một file; chạy lại đã xác nhận bỏ qua upload trùng. Không cần gọi lại API để chạy unit tests. Không tự bật Billing; quota/quyền truy cập phụ thuộc project Free Tier.
+Unit tests bao phủ store, bảo toàn cấu hình, upload/chống trùng, polling/timeout/resume, citations và lock. GitHub Actions (`.github/workflows/ci.yml`) chạy compileall và pytest trên Python 3.12 khi push branch hoặc cập nhật PR vào `main`; không chạy integration hay dùng Gemini secrets. Integration đã PASS với một fixture và skip upload khi chạy lại. Không tự bật Billing; quota/quyền truy cập phụ thuộc project Free Tier.
 
 **Giới hạn:** state operation lưu trong `data/.file_search_state.json`; lock/state/log/cache được Git ignore. Sau timeout, chạy lại để tiếp tục. Upload chưa rõ kết quả bị chặn retry mù: kiểm tra store/state trước khi xử lý thủ công. Lock chỉ bảo vệ một workspace; sau crash chỉ xóa lock khi tiến trình cũ đã dừng. Timeout polling không phải giới hạn toàn bộ thời gian request. Chưa có crawler, cập nhật/xóa bài cũ, frontend hoặc daily job; Docker hiện chỉ chạy skeleton và chưa kiểm thử build.
 
