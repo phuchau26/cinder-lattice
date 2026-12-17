@@ -1,8 +1,8 @@
 # OptiBot Mini-Clone
 
-Backend Python cho OptiSigns Fullstack Take-Home Test; hiện kiểm chứng Gemini File Search bằng fixture giả lập, chưa crawl bài thật.
+Backend Python cho OptiSigns Fullstack Take-Home Test: Gemini File Search và discovery/fetching raw HTML từ Help Center công khai.
 
-**Kiến trúc:** `src/knowledge_base/store_manager.py` quản lý store; `uploader.py` upload/index; `query.py` hỏi đáp và citations. `scripts/` chứa test kết nối và integration; `tests/unit/` chứa pytest tests, `tests/fixtures/` chứa dữ liệu giả lập. `data/articles/` dành cho Markdown tương lai. Scraper, cleaner, assistant và `main.py` vẫn là skeleton.
+**Kiến trúc:** `src/scraper/` có HTTP client, Article model, discovery và fetcher. `src/knowledge_base/` quản lý store, upload/index và query/citations. `scripts/` chứa các smoke tests; `tests/unit/` chứa pytest tests. Cleaner, assistant và `main.py` vẫn là skeleton; `data/articles/` dành cho Markdown tương lai.
 
 **Cấu hình và chạy** — Python 3.12, terminal tại gốc repository:
 
@@ -12,15 +12,18 @@ python -m pip install -r requirements.txt
 if (-not (Test-Path .env)) { Copy-Item .env.sample .env }
 ```
 
-Tự thay placeholder `GEMINI_API_KEY` bằng key riêng và đặt `GEMINI_MODEL=gemini-3.5-flash-lite`. Để trống `GEMINI_FILE_SEARCH_STORE_NAME` lúc đầu; test lưu ID để tái sử dụng, không sửa key. Biến môi trường terminal được ưu tiên hơn `.env`. Không commit `.env`; `.env.sample` là mẫu cấu hình duy nhất.
+Gemini: tự điền `GEMINI_API_KEY`, đặt `GEMINI_MODEL=gemini-3.5-flash-lite`; để trống `GEMINI_FILE_SEARCH_STORE_NAME` lần đầu để test lưu ID. Biến môi trường terminal được ưu tiên hơn `.env`. Không commit `.env`; mẫu duy nhất là `.env.sample`. Crawler không cần credentials, không đọc `.env` hoặc gọi Gemini.
 
 ```powershell
 python main.py                                      # Chỉ thông báo skeleton
 python scripts/test_gemini_connection.py             # API thật, kiểm tra kết nối
 python -m scripts.test_file_search --timeout 180     # API thật, kiểm tra retrieval
+python -m scripts.crawl_help_center --limit 3 --page-size 1  # Public Zendesk API
 ```
 
-**Luồng File Search:** create/reuse store → SHA-256 chống trùng → upload Markdown → poll operation → chờ document ACTIVE → Interactions API + native File Search → answer và file citations. Test yêu cầu đúng mã duy nhất trong fixture và có citation; fixture ghi rõ dữ liệu giả lập, có `Article URL:` example.
+**Crawler:** dùng `https://support.optisigns.com/api/v2/help_center/en-us/articles.json` và `/articles/{id}.json`. Hỗ trợ cursor/offset pagination, dedup ID/URL, timeout/retry, HTTP 429 `Retry-After` và 404/410. Kiểm tra metadata, ID/URL và readable HTML; HTTP 200 không đủ. Lần chạy thật đã xác minh 3/3 bài qua 3 trang cursor. Raw API JSON, Article JSON và manifest lưu riêng từng run trong `data/staging/help_center/` (Git ignored). CLI giới hạn 3 bài; chưa mở rộng 30+ hoặc dùng HTML fallback. [Zendesk API](https://developer.zendesk.com/api-reference/help_center/help-center-api/articles/).
+
+**File Search:** create/reuse store → SHA-256 chống trùng → upload Markdown → poll indexing → ACTIVE → Interactions + native File Search → answer/citations. Fixture là dữ liệu giả lập, có `Article URL:` example; integration đã PASS và skip upload trùng khi chạy lại. Crawler chưa nối với luồng này.
 
 **Embedding/chunking:** Gemini quản lý `models/gemini-embedding-2`, không có vector database riêng. Chunk tối đa 200 tokens, overlap 20; API không cung cấp số chunk thực tế nên không báo số lượng ước đoán. Model trả lời đọc từ `GEMINI_MODEL`.
 
@@ -32,8 +35,8 @@ python -m compileall -q main.py src scripts tests
 python -m pytest
 ```
 
-Unit tests bao phủ store, bảo toàn cấu hình, upload/chống trùng, polling/timeout/resume, citations và lock. GitHub Actions (`.github/workflows/ci.yml`) chạy compileall và pytest trên Python 3.12 khi push branch hoặc cập nhật PR vào `main`; không chạy integration hay dùng Gemini secrets. Integration đã PASS với một fixture và skip upload khi chạy lại. Không tự bật Billing; quota/quyền truy cập phụ thuộc project Free Tier.
+Unit tests mock HTTP/Gemini và chặn mạng. GitHub Actions chạy compileall/pytest trên Python 3.12 khi push branch hoặc cập nhật PR vào `main`; không chạy live crawler/integration hoặc dùng Gemini secrets. Không tự bật Billing.
 
-**Giới hạn:** state operation lưu trong `data/.file_search_state.json`; lock/state/log/cache được Git ignore. Sau timeout, chạy lại để tiếp tục. Upload chưa rõ kết quả bị chặn retry mù: kiểm tra store/state trước khi xử lý thủ công. Lock chỉ bảo vệ một workspace; sau crash chỉ xóa lock khi tiến trình cũ đã dừng. Timeout polling không phải giới hạn toàn bộ thời gian request. Chưa có crawler, cập nhật/xóa bài cũ, frontend hoặc daily job; Docker hiện chỉ chạy skeleton và chưa kiểm thử build.
+**Giới hạn:** raw HTML được giữ nguyên, chưa sạch/an toàn để render trực tiếp. Chưa có Markdown cleaner, crawler→Gemini upload, cập nhật/xóa bài, frontend hay daily job. Crawler chỉ thấy bài public `en-us`, chưa đếm toàn bộ site; preview bỏ script/style chỉ để kiểm tra, không sửa HTML. File Search state/lock được ignore, lock chỉ bảo vệ một workspace; timeout không phải deadline toàn bộ request. Docker chỉ chạy skeleton, chưa kiểm thử build.
 
 Tài liệu: [Gemini File Search](https://ai.google.dev/gemini-api/docs/file-search).
