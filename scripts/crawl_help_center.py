@@ -1,4 +1,4 @@
-"""Live public-API smoke test, capped at 3 articles until the next approved stage."""
+"""Live public-API crawl, capped at 30 articles."""
 
 import argparse
 from dataclasses import asdict
@@ -25,7 +25,7 @@ def _write_json(path: Path, data):
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--limit", type=int, choices=range(1, 4), default=3)
+    parser.add_argument("--limit", type=int, choices=range(1, 31), default=3)
     parser.add_argument("--page-size", type=int, choices=range(1, 101), default=3)
     parser.add_argument("--output-dir", type=Path, default=ROOT / "data/staging/help_center")
     args = parser.parse_args()

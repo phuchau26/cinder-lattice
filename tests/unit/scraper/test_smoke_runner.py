@@ -88,11 +88,36 @@ def test_http_200_error_payload_does_not_pass_discovery(run_smoke, http_session,
     assert (directory / "discovery/page_001.json").exists()
 
 
-def test_cli_refuses_expansion_to_thirty_without_next_stage(run_smoke, http_session, monkeypatch):
-    monkeypatch.setattr(sys, "argv", ["crawl_help_center", "--limit", "30"])
+def test_cli_refuses_limits_above_thirty(run_smoke, http_session, monkeypatch):
+    monkeypatch.setattr(sys, "argv", ["crawl_help_center", "--limit", "31"])
 
     with pytest.raises(SystemExit) as caught:
         runner.main()
 
     assert caught.value.code == 2
     http_session.get.assert_not_called()
+
+
+def test_thirty_articles_are_saved_with_three_pages_of_ten(run_smoke, http_session, http_response, api_article, monkeypatch):
+    monkeypatch.setattr(sys, "argv", [
+        "crawl_help_center", "--limit", "30", "--page-size", "10", "--output-dir", str(run_smoke),
+    ])
+    articles = [api_article(index) for index in range(1, 31)]
+    pages = []
+    for index in range(3):
+        next_url = f"/api/v2/help_center/en-us/articles?page[after]=cursor-{index + 1}" if index < 2 else None
+        pages.append(http_response({
+            "articles": articles[index * 10:(index + 1) * 10],
+            "meta": {"has_more": next_url is not None}, "links": {"next": next_url},
+        }))
+    http_session.get.side_effect = pages + [http_response({"article": article}) for article in articles]
+
+    assert runner.main() == 0
+
+    directory, report = read_report(run_smoke)
+    assert (report["discovered"], report["fetched"], report["missing"], report["failed"]) == (30, 30, 0, 0)
+    assert report["pages_fetched"] == 3
+    assert len({article["id"] for article in report["articles"]}) == 30
+    assert len(list((directory / "raw").glob("*.json"))) == 30
+    assert len(list((directory / "articles").glob("*.json"))) == 30
+    assert http_session.get.call_count == 33
