@@ -1,8 +1,8 @@
 # OptiBot Mini-Clone
 
-Backend Python cho OptiSigns Fullstack Take-Home Test: Gemini File Search và discovery/fetching raw HTML từ Help Center công khai.
+Backend Python cho OptiSigns Fullstack Take-Home Test: crawl Help Center, làm sạch Markdown và kiểm chứng Gemini File Search riêng biệt.
 
-**Kiến trúc:** `src/scraper/` có HTTP client, Article model, discovery và fetcher. `src/knowledge_base/` quản lý store, upload/index và query/citations. `scripts/` chứa các smoke tests; `tests/unit/` chứa pytest tests. Cleaner, assistant và `main.py` vẫn là skeleton; `data/articles/` dành cho Markdown tương lai.
+**Kiến trúc:** `src/scraper/` quản lý HTTP, discovery/fetching và Article model. `src/cleaner/converter.py` chuyển HTML; `batch.py` xử lý dataset theo manifest. `src/knowledge_base/` quản lý store, indexing và query/citations. `tests/unit/` chứa pytest tests; assistant và `main.py` vẫn là skeleton.
 
 **Cấu hình và chạy** — Python 3.12, terminal tại gốc repository:
 
@@ -12,20 +12,23 @@ python -m pip install -r requirements.txt
 if (-not (Test-Path .env)) { Copy-Item .env.sample .env }
 ```
 
-Gemini: tự điền `GEMINI_API_KEY`, đặt `GEMINI_MODEL=gemini-3.5-flash-lite`; để trống `GEMINI_FILE_SEARCH_STORE_NAME` lần đầu để test lưu ID. Biến môi trường terminal được ưu tiên hơn `.env`. Không commit `.env`; mẫu duy nhất là `.env.sample`. Crawler không cần credentials, không đọc `.env` hoặc gọi Gemini.
+Gemini: điền `GEMINI_API_KEY`, đặt `GEMINI_MODEL=gemini-3.5-flash-lite`; để trống `GEMINI_FILE_SEARCH_STORE_NAME` lần đầu. Terminal environment được ưu tiên hơn `.env`; không commit secrets. Crawler không cần credentials; Cleaner chỉ đọc local, không gọi Zendesk/Gemini.
 
 ```powershell
 python main.py                                      # Chỉ thông báo skeleton
 python scripts/test_gemini_connection.py             # API thật, kiểm tra kết nối
 python -m scripts.test_file_search --timeout 180     # API thật, kiểm tra retrieval
 python -m scripts.crawl_help_center --limit 3 --page-size 1  # Public Zendesk API
+python -m scripts.clean_articles --input-dir data/staging/help_center/20261217T155820Z-915e967f
 ```
 
-**Crawler:** dùng `https://support.optisigns.com/api/v2/help_center/en-us/articles.json` và `/articles/{id}.json`. Hỗ trợ cursor/offset pagination, dedup ID/URL, timeout/retry, HTTP 429 `Retry-After` và 404/410. Kiểm tra metadata, ID/URL và readable HTML; HTTP 200 không đủ. Lần chạy thật đã xác minh 3/3 bài qua 3 trang cursor. Raw API JSON, Article JSON và manifest lưu riêng từng run trong `data/staging/help_center/` (Git ignored). CLI giới hạn 3 bài; chưa mở rộng 30+ hoặc dùng HTML fallback. [Zendesk API](https://developer.zendesk.com/api-reference/help_center/help-center-api/articles/).
+**Crawler:** public [Zendesk API](https://developer.zendesk.com/api-reference/help_center/help-center-api/articles/) tại `support.optisigns.com`, `/api/v2/help_center/en-us/articles.json` và `/articles/{id}.json`. Có pagination, dedup, retry/429 và xử lý bài mất. Đã fetch 30 bài; CLI tối đa 30. Raw JSON/manifest lưu tại `data/staging/help_center/`, được ignore; chưa dùng HTML fallback.
 
-**File Search:** create/reuse store → SHA-256 chống trùng → upload Markdown → poll indexing → ACTIVE → Interactions + native File Search → answer/citations. Fixture là dữ liệu giả lập, có `Article URL:` example; integration đã PASS và skip upload trùng khi chạy lại. Crawler chưa nối với luồng này.
+**Cleaner:** dùng BeautifulSoup4 và markdownify; giữ metadata, H1–H6, relative links, lists, code và tables. Bỏ script/style/navigation/ads/footer; hộp một cột có block content chuyển thành đoạn có cấu trúc, video thành link. Output `data/processed/articles/{id}-{slug}.md`, có manifest mỗi run trong `manifests/`. Rerun tái sử dụng file giống hệt; file khác nội dung được giữ và báo conflict. Không xóa raw/output cũ; processed data được ignore. Dataset local phải có `manifest.json` và `articles/{id}.json`.
 
-**Embedding/chunking:** Gemini quản lý `models/gemini-embedding-2`, không có vector database riêng. Chunk tối đa 200 tokens, overlap 20; API không cung cấp số chunk thực tế nên không báo số lượng ước đoán. Model trả lời đọc từ `GEMINI_MODEL`.
+**File Search:** create/reuse store → upload chống trùng SHA-256 → poll indexing → ACTIVE → Interactions + File Search → answer/citations. Fixture giả lập đã PASS; chưa nối crawler/Cleaner với Gemini upload.
+
+**Embedding/chunking:** Gemini quản lý `models/gemini-embedding-2`; tối đa 200 tokens/chunk, overlap 20. Không tự dựng vector database hoặc báo số chunk thực tế khi API không cung cấp.
 
 **Kiểm thử offline và CI** — không cần API key, không gọi mạng hoặc đọc `.env` thật:
 
@@ -37,6 +40,6 @@ python -m pytest
 
 Unit tests mock HTTP/Gemini và chặn mạng. GitHub Actions chạy compileall/pytest trên Python 3.12 khi push branch hoặc cập nhật PR vào `main`; không chạy live crawler/integration hoặc dùng Gemini secrets. Không tự bật Billing.
 
-**Giới hạn:** raw HTML được giữ nguyên, chưa sạch/an toàn để render trực tiếp. Chưa có Markdown cleaner, crawler→Gemini upload, cập nhật/xóa bài, frontend hay daily job. Crawler chỉ thấy bài public `en-us`, chưa đếm toàn bộ site; preview bỏ script/style chỉ để kiểm tra, không sửa HTML. File Search state/lock được ignore, lock chỉ bảo vệ một workspace; timeout không phải deadline toàn bộ request. Docker chỉ chạy skeleton, chưa kiểm thử build.
+**Giới hạn:** chỉ crawl public `en-us`. Cleaner giữ named anchors để fragment links hoạt động; không tải media và chưa kiểm chứng tables có merged cells. Không tự thay thế Markdown đã sửa. Chưa có frontend/daily job; Docker chỉ chạy skeleton. File Search state/lock được ignore; lock chỉ bảo vệ một workspace.
 
 Tài liệu: [Gemini File Search](https://ai.google.dev/gemini-api/docs/file-search).

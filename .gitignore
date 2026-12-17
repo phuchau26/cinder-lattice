@@ -19,3 +19,4 @@ data/.file_search_state.json
 **/.file_search_state.json
 *.lock
 data/staging/
+data/processed/
