@@ -9,10 +9,10 @@ Backend Python cho OptiSigns Fullstack Take-Home Test; hiện kiểm chứng Gem
 ```powershell
 python -m pip install -r requirements.txt
 # Chỉ sao chép khi chưa có .env; giữ nguyên file hiện tại nếu đã có:
-Copy-Item .env.sample .env
+if (-not (Test-Path .env)) { Copy-Item .env.sample .env }
 ```
 
-Tự thay placeholder `GEMINI_API_KEY` bằng key riêng và đặt `GEMINI_MODEL=gemini-3.5-flash-lite`. Để trống `GEMINI_FILE_SEARCH_STORE_NAME` lúc đầu; test lưu ID để tái sử dụng, không sửa key. Biến môi trường terminal được ưu tiên hơn `.env`. Không commit `.env`; `.env.example` được giữ để tương thích.
+Tự thay placeholder `GEMINI_API_KEY` bằng key riêng và đặt `GEMINI_MODEL=gemini-3.5-flash-lite`. Để trống `GEMINI_FILE_SEARCH_STORE_NAME` lúc đầu; test lưu ID để tái sử dụng, không sửa key. Biến môi trường terminal được ưu tiên hơn `.env`. Không commit `.env`; `.env.sample` là mẫu cấu hình duy nhất.
 
 ```powershell
 python main.py                                      # Chỉ thông báo skeleton
