@@ -2,12 +2,15 @@
 
 import hashlib
 import json
+import logging
 from pathlib import Path
 import re
 
 from src.knowledge_base import FileSearchError
 from src.knowledge_base.ingestion import save_report
 from .remote import CheckpointError
+
+LOGGER = logging.getLogger(__name__)
 
 
 def content_hash(record):
@@ -68,10 +71,11 @@ class State:
         save_report(self.path, envelope['sync'])
         save_report(self.upload_path, uploads)
 
-    def save(self):
+    def save(self, *, durable=True):
         self.validate(self.data)
         save_report(self.path, self.data)
-        self.checkpoint()
+        if durable:
+            self.checkpoint()
         self.export_catalog()
 
     def export_catalog(self):
@@ -89,8 +93,13 @@ class State:
             uploads = json.loads(self.upload_path.read_text(encoding='utf-8')) if self.upload_path.exists() else {}
             try:
                 self.remote.save({'sync': self.data, 'uploads': uploads})
-            except Exception:
-                raise CheckpointError('Durable checkpoint write failed; stopping mutations') from None
+            except CheckpointError as error:
+                LOGGER.error('Durable checkpoint failed: %s', json.dumps(error.details))
+                raise
+            except Exception as error:
+                wrapped = CheckpointError.unexpected(error)
+                LOGGER.error('Durable checkpoint failed: %s', json.dumps(wrapped.details))
+                raise wrapped from error
 
 
 def initialize(directory, store_name):

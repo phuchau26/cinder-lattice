@@ -44,16 +44,23 @@ jobs:
           test -n "${GEMINI_API_KEY:-${API_KEY:-}}" || { echo 'Configure Gemini API key secret'; exit 1; }
           test -n "$GEMINI_FILE_SEARCH_STORE_NAME" || { echo 'Configure existing Store variable'; exit 1; }
       - name: Build one-shot Docker image
+        timeout-minutes: 10
         run: docker build -t optibot-daily .
       - name: Run sync with synchronous durable checkpoints
+        timeout-minutes: 315
+        shell: bash
         run: |
           mkdir -p data/daily data/daily-reports
-          docker run --rm \
+          container="optibot-daily-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+          trap 'docker stop --time 120 "$container" >/dev/null 2>&1 || true' EXIT INT TERM
+          docker run --rm --init --name "$container" --stop-timeout 120 \
             -e GEMINI_API_KEY -e API_KEY -e GEMINI_FILE_SEARCH_STORE_NAME -e GEMINI_MODEL \
-            -e GITHUB_TOKEN -e GITHUB_REPOSITORY -e GITHUB_SHA -e DAILY_STATE_BACKEND \
+            -e GITHUB_TOKEN -e GITHUB_REPOSITORY -e GITHUB_SHA -e GITHUB_RUN_ID -e GITHUB_RUN_ATTEMPT -e DAILY_STATE_BACKEND \
             -v "$PWD/data/daily:/app/data/daily" \
-            -v "$PWD/data/daily-reports:/app/data/daily-reports" optibot-daily
+            -v "$PWD/data/daily-reports:/app/data/daily-reports" optibot-daily \
+            python main.py --max-duration 18000
       - name: Upload job reports (including failures)
+        timeout-minutes: 3
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:

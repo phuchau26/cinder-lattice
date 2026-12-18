@@ -3,7 +3,7 @@ import argparse
 import json
 import os
 from pathlib import Path
-from src.daily.remote import ReleaseCheckpoint
+from src.daily.remote import CheckpointError, ReleaseCheckpoint
 from src.daily.state import State
 
 
@@ -17,11 +17,13 @@ def main():
         state = State(args.state_dir, sync['store_name'])
         uploads = args.state_dir / 'uploads.json'
         envelope = {'sync': state.data, 'uploads': json.loads(uploads.read_text()) if uploads.exists() else {}}
-        ReleaseCheckpoint(args.repository, os.getenv('GH_TOKEN') or os.getenv('GITHUB_TOKEN')).save(envelope, initialize=True)
+        with ReleaseCheckpoint(args.repository, os.getenv('GH_TOKEN') or os.getenv('GITHUB_TOKEN')) as remote:
+            remote.save(envelope, initialize=True)
         print('Bootstrap published; no Gemini request made.')
         return 0
-    except Exception:
-        print('Bootstrap publication failed. Raw error suppressed.')
+    except Exception as error:
+        diagnostic = error if isinstance(error, CheckpointError) else CheckpointError.unexpected(error)
+        print('Bootstrap publication failed: ' + json.dumps(diagnostic.details))
         return 1
 
 

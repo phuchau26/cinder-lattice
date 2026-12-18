@@ -176,7 +176,8 @@ def test_content_reversion_can_recreate_deleted_version(case):
     assert case.run()['success'] and len(case.docs) == 1
 
 
-def test_checkpoint_failure_prevents_upload(case):
+def test_checkpoint_failure_prevents_upload(case, monkeypatch):
+    monkeypatch.setenv('GEMINI_API_KEY', 'unit-secret')
     remote = MagicMock()
     remote.save.side_effect = CheckpointError('unit-secret')
     case.state.remote = remote
@@ -188,7 +189,7 @@ def test_checkpoint_failure_prevents_upload(case):
 
 def test_submitting_marker_must_be_durable_before_upload(case):
     remote = MagicMock()
-    remote.save.side_effect = [None, None, CheckpointError('storage rejected')]
+    remote.save.side_effect = CheckpointError('storage rejected')
     case.state.remote = remote
     assert case.run()['failed'] == 1
     case.client.file_search_stores.upload_to_file_search_store.assert_not_called()
@@ -345,3 +346,144 @@ def test_exhausted_help_center_access_or_rate_limit_halts_batch(case, monkeypatc
     assert report['articles'][0]['error_code'] == code and report['halt_reason']
     assert fetch.call_count == 1 and not report['success']
     case.client.file_search_stores.upload_to_file_search_store.assert_not_called()
+
+
+
+def test_production_shaped_checkpoint_resumes_all_399_without_reupload(case):
+    from dataclasses import asdict
+    from src.cleaner.converter import render_article
+    from src.scraper.models import Article
+    initial=[];uploads={}
+    for article_id in range(1000,1198):
+        row=article(article_id);raw=asdict(Article.from_api(row));markdown=render_article(raw)
+        digest=hashlib.sha256(markdown.encode()).hexdigest();name=STORE+f'/documents/seed-{article_id}'
+        version={'content_hash':content_hash(raw),'sha256':digest,'document_name':name,
+                 'article_url':raw['url'],'title':raw['title'],'updated_at':raw['updated_at']}
+        case.state.data['articles'][str(article_id)]={'active':version}
+        case.docs[name]=Obj(name=name,state='STATE_ACTIVE',display_name='optibot-sha256-'+digest+'.md',custom_metadata=[])
+        if article_id>=1042:uploads[STORE+':'+digest]={'status':'active','document_name':name}
+        initial.append(row)
+    pending_row=article(4414539282067);raw=asdict(Article.from_api(pending_row));markdown=render_article(raw)
+    case.state.data['articles'][str(pending_row['id'])]={'pending':{
+        'kind':'added','markdown':markdown,'content_hash':content_hash(raw),
+        'sha256':hashlib.sha256(markdown.encode()).hexdigest(),
+        'article_url':raw['url'],'title':raw['title'],'updated_at':raw['updated_at']}}
+    remote=MagicMock();remote.load.return_value={'sync':case.state.data,'uploads':uploads}
+    case.state=State(case.root/'fresh-runner',STORE,remote)
+    # 156 added + 36 skipped + failed pending were reached in the first run;
+    # the remaining 206 include six original articles plus 200 unseen articles.
+    case.rows[:]=initial[42:]+initial[:36]+[pending_row]+initial[36:42]+[article(i) for i in range(2000,2200)]
+    fixture=STORE+'/documents/fixture'
+    case.docs[fixture]=Obj(name=fixture,state='STATE_ACTIVE',display_name='fixture.md',custom_metadata=[])
+    result=case.run()
+    assert result['success'] and result['total_discovered']==399
+    assert result['skipped']==198 and result['added']==201 and result['resumed']==1 and result['failed']==0
+    assert case.client.file_search_stores.upload_to_file_search_store.call_count==201
+    old_displays={'optibot-sha256-'+key.split(':',1)[1]+'.md' for key in uploads}
+    assert not any(c.kwargs['config']['display_name'] in old_displays for c in case.client.file_search_stores.upload_to_file_search_store.call_args_list)
+    assert len(case.docs)==400 and fixture in case.docs
+    assert not any(item.get('pending') for item in case.state.data['articles'].values())
+    case.client.file_search_stores.documents.delete.assert_not_called()
+
+
+def test_resume_uses_stored_operation_when_document_not_listed(case,monkeypatch):
+    original=case.client.file_search_stores.upload_to_file_search_store.side_effect
+    completed=[]
+    def submit(**kwargs):
+        done=original(**kwargs);completed.append(done)
+        return types.UploadToFileSearchStoreOperation(name=done.name,done=False)
+    case.client.file_search_stores.upload_to_file_search_store.side_effect=submit
+    case.client.operations.get.side_effect=TimeoutError('temporary operation read failure')
+    monkeypatch.setattr(uploader.time,'sleep',lambda *_:None)
+    assert case.run()['failed']==1
+    assert any(v.get('operation') for v in json.loads(case.state.upload_path.read_text()).values())
+    case.client.file_search_stores.documents.list.side_effect=lambda **_:[]
+    case.client.operations.get.side_effect=lambda *_:completed[0]
+    result=case.run()
+    assert result['success'] and result['resumed']==1
+    assert case.client.file_search_stores.upload_to_file_search_store.call_count==1
+    assert case.client.operations.get.call_count==2
+    case.client.file_search_stores.documents.delete.assert_not_called()
+
+
+def test_failed_final_checkpoint_is_not_reported_success_and_resume_dedups(case):
+    import copy
+    accepted=[];calls=0
+    remote=MagicMock()
+    def save(envelope):
+        nonlocal calls
+        calls+=1
+        if calls==3:raise CheckpointError('Unavailable',category='transient_http',status=503,original_type='HTTPError')
+        accepted.append(copy.deepcopy(envelope))
+    remote.save.side_effect=save;case.state.remote=remote
+    report=case.run()
+    assert report['failed']==1 and not report['success']
+    assert report['articles'][0]['checkpoint_error']['http_status']==503
+    assert report['articles'][0]['checkpoint_error']['original_exception_type']=='HTTPError'
+    assert not accepted[-1]['sync']['articles']['1'].get('active')
+    assert accepted[-1]['sync']['articles']['1']['pending']
+    remote.load.return_value=accepted[-1]
+    case.state=State(case.root/'recover',STORE,remote)
+    result=case.run()
+    assert result['success'] and result['resumed']==1
+    assert case.client.file_search_stores.upload_to_file_search_store.call_count==1
+    case.client.file_search_stores.documents.delete.assert_not_called()
+
+
+def test_daily_added_article_uses_only_three_critical_remote_checkpoints(case):
+    remote=MagicMock();case.state.remote=remote
+    assert case.run()['success']
+    assert remote.save.call_count==3  # submitting, operation ID, final ACTIVE commit.
+    before=remote.save.call_count
+    assert case.run()['skipped']==1
+    assert remote.save.call_count==before
+
+
+
+def test_cleanup_rechecks_active_after_checkpoint_wait(case):
+    case.run();case.rows[0]['body']='<p>Updated after original.</p>'
+    remote=MagicMock()
+    def checkpoint(envelope):
+        pending=envelope['sync']['articles']['1'].get('pending',{})
+        if pending.get('phase')=='cleanup':case.docs[pending['document_name']].state='STATE_FAILED'
+    remote.save.side_effect=checkpoint;case.state.remote=remote
+    result=case.run()
+    assert not result['success'] and result['failed']==1
+    case.client.file_search_stores.documents.delete.assert_not_called()
+
+
+
+def test_lock_release_failure_marks_original_run_failed(case,monkeypatch):
+    monkeypatch.setattr(entry,'load_dotenv',lambda *_:None)
+    for key,value in {'GEMINI_API_KEY':'unit-key','GEMINI_FILE_SEARCH_STORE_NAME':STORE,
+                      'DAILY_STATE_BACKEND':'github-release','GITHUB_REPOSITORY':'owner/repo','GITHUB_TOKEN':'unit-token'}.items():
+        monkeypatch.setenv(key,value)
+    remote=MagicMock();remote.__enter__.return_value=remote
+    remote.load.return_value={'sync':case.state.data,'uploads':{}}
+    def close_failure(*_):
+        interim=json.loads(next((case.root/'reports').glob('*.json')).read_text())
+        assert interim['success'] is False and interim['finalization_pending']
+        raise CheckpointError('Forbidden',category='permanent_http',status=403)
+    remote.__exit__.side_effect=close_failure
+    monkeypatch.setattr(entry,'ReleaseCheckpoint',lambda *_,**__:remote)
+    context=MagicMock();context.__enter__.return_value=case.client
+    monkeypatch.setattr(entry.genai,'Client',MagicMock(return_value=context))
+    monkeypatch.setattr(entry,'HelpCenterClient',lambda:case.http)
+    args=['--state-dir',str(case.state.directory),'--report-dir',str(case.root/'reports')]
+    assert entry.main(args)==1
+    reports=list((case.root/'reports').glob('*.json'))
+    assert len(reports)==1
+    report=json.loads(reports[0].read_text())
+    assert not report['success'] and report['phase']=='finalization' and report['added']==1
+    assert report['checkpoint_error']['http_status']==403
+
+
+
+def test_runtime_budget_defers_articles_without_mutation(case):
+    import time
+    report=pipeline.run_job(case.http,case.client,case.state,case.root/'reports',deadline=time.monotonic()+100)
+    assert not report['success'] and report['deferred']==1
+    assert report['failed']==0 and report['total_discovered']==1 and 'budget' in report['halt_reason'].lower()
+    assert not case.state.data['articles']
+    case.client.file_search_stores.upload_to_file_search_store.assert_not_called()
+    case.client.file_search_stores.documents.delete.assert_not_called()
