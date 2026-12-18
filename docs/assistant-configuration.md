@@ -5,6 +5,10 @@
 riêng với File Search tool và Store hiện có; không tạo một Assistant resource
 riêng trên Gemini. Model lấy từ `GEMINI_MODEL`, mặc định `gemini-3.5-flash-lite`.
 
+Milestone hiện tại: đã nạp **42 bài OptiSigns thật và 1 fixture test**, tổng
+43 document ACTIVE ở lần kiểm chứng API trước. Tài liệu/screenshot được cập nhật
+offline; không gọi lại Gemini để xác nhận inventory trong lần cập nhật này.
+
 ```text
 You are OptiBot, the customer-support bot for OptiSigns.com.
 
@@ -34,7 +38,12 @@ chống bịa tuyệt đối. Không có history/multi-turn hoặc frontend tron
 
 ## Chạy và tự chụp screenshot
 
-Từ thư mục gốc, kích hoạt venv đã có và giữ nguyên `.env`:
+Từ thư mục gốc, kích hoạt venv đã có và giữ nguyên `.env`. Nếu chưa cài
+dependencies, chạy `python -m pip install -r requirements.txt`. Dùng `.env.sample`
+làm mẫu chỉ khi chưa có `.env`; cấu hình `GEMINI_API_KEY`,
+`GEMINI_MODEL=gemini-3.5-flash-lite` và `GEMINI_FILE_SEARCH_STORE_NAME` của Store
+hiện có. Assistant không tạo Store khi thiếu cấu hình; biến trong terminal ưu
+tiên hơn `.env`.
 
 ```powershell
 .\.venv\Scripts\Activate.ps1
@@ -60,6 +69,24 @@ python -m scripts.ask_assistant --catalog $base --catalog $extra --question 'Wha
 Các đường dẫn dataset/catalog trên là artifact local bị Git ignore; clone repo
 mới không tự có corpus hoặc các report này. CLI báo lỗi trước request nếu
 catalog thiếu/sai, không tự upload lại dữ liệu.
+
+## Screenshot YouTube đã lưu
+
+![Câu hỏi YouTube, câu trả lời và Article URL trong Python CLI](screenshots/youtube-answer-cli.png)
+
+Ảnh gốc `docs/screenshots/youtube-answer-cli.png` được giữ nguyên. Đây là kết quả
+**Python CLI dùng Gemini File Search API trong terminal VS Code, không phải
+Google AI Studio Playground**. Ảnh thể hiện lệnh `python -m scripts.ask_assistant`,
+câu hỏi “How do I add a YouTube video?”, năm bullet trả lời và một dòng
+`Article URL:` trỏ đến [bài YouTube chính thức](https://support.optisigns.com/hc/en-us/articles/360051014713-How-to-Use-YouTube-with-OptiSigns).
+Các bước Files/Assets → Apps → YouTube → Name/URL → Save và assign phù hợp nguồn.
+
+Đã kiểm tra trực quan: không hiển thị API key hoặc nội dung `.env`; tên tab
+`.env` có xuất hiện nhưng file không mở nội dung. Có tên user/host và đường dẫn
+workspace local trong terminal. PNG không có text/EXIF metadata. Ảnh không hiển
+thị native annotation hoặc inventory Store; phần đó thuộc báo cáo kiểm thử API
+trước. Không suy ra từ riêng ảnh rằng toàn bộ corpus đã được kiểm tra hoặc rằng
+Assistant không thể trả lời sai.
 
 ## Google AI Studio: điều đã xác minh và điều chưa xác minh
 
@@ -113,3 +140,8 @@ YouTube: năm bullet, một Article URL, native citations về Article 360051014
 tự từ chối và service trả lời từ chối không có URL. Store inventory trước/sau
 giống hệt: 43 ACTIVE, giữ cả fixture. Hai tình huống này không chứng minh mọi
 câu ngoài phạm vi hoặc prompt injection đều bị chặn.
+
+Milestone còn thiếu: chưa xác nhận Playground có thể dùng Store hiện tại, chưa
+có screenshot RAG trong Playground. Daily Job và deployment chưa hoàn thiện;
+Docker hiện chỉ chạy `main.py` skeleton. Screenshot CLI là bằng chứng API, không
+tự động thay thế yêu cầu screenshot AI Studio của đề.

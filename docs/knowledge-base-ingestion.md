@@ -59,10 +59,19 @@ or document identity through the ingestion report to its original Article URL.
 contained that URL. Unknown/ambiguous citations remain unresolved; no source URL
 is invented. This mapping does not modify documents in Gemini.
 
-The 30-article corpus mentions YouTube in playlist, supported-file, offline and
-AI Connector contexts. Those mentions are not a dedicated step-by-step guide to
-adding a YouTube video; do not claim that question is covered. No additional
-articles are fetched as part of this ingestion.
+The initial 30-article batch only mentioned YouTube in other contexts; it did
+not contain a dedicated how-to. A separate supplemental batch has since added
+12 real articles, including YouTube (360051014713) and YouTube Playlist
+(360059386254). The verified Store now contains 42 real articles plus the retained
+synthetic fixture, 43 ACTIVE documents. The original 30-article manifests are
+preserved; the commands above remain specific to that initial batch. The batch
+function supports other expected counts, but this ingestion CLI defaults to 30.
+
+See [Assistant configuration and CLI screenshot](assistant-configuration.md)
+for retrieval over both ingestion catalogs. The screenshot shows Python CLI
+using Gemini File Search API, not AI Studio Playground. Current Playground
+compatibility remains unconfirmed; Daily Job and deployment are not complete.
+This documentation update does not rerun ingestion or query Gemini.
 
 ## Tests and limits
 
