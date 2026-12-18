@@ -70,7 +70,8 @@ function supports other expected counts, but this ingestion CLI defaults to 30.
 See [Assistant configuration and CLI screenshot](assistant-configuration.md)
 for retrieval over both ingestion catalogs. The screenshot shows Python CLI
 using Gemini File Search API, not AI Studio Playground. Current Playground
-compatibility remains unconfirmed; Daily Job and deployment are not complete.
+compatibility remains unconfirmed. The [Daily Job](daily-job.md) pipeline now
+exists with mocked integration tests; cloud scheduling is not yet activated.
 This documentation update does not rerun ingestion or query Gemini.
 
 ## Tests and limits

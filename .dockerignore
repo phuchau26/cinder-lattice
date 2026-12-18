@@ -1,0 +1,14 @@
+# Allowlist: credentials, Git history, state, datasets and screenshots stay out.
+**
+!Dockerfile
+!.dockerignore
+!requirements.txt
+!main.py
+!src/
+!src/**
+!scripts/
+!scripts/**
+**/__pycache__/
+**/*.pyc
+**/.env*
+**/*.log

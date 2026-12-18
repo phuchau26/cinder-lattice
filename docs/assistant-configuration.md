@@ -142,6 +142,8 @@ giống hệt: 43 ACTIVE, giữ cả fixture. Hai tình huống này không ch�
 câu ngoài phạm vi hoặc prompt injection đều bị chặn.
 
 Milestone còn thiếu: chưa xác nhận Playground có thể dùng Store hiện tại, chưa
-có screenshot RAG trong Playground. Daily Job và deployment chưa hoàn thiện;
-Docker hiện chỉ chạy `main.py` skeleton. Screenshot CLI là bằng chứng API, không
+có screenshot RAG trong Playground. [Daily Job](daily-job.md) đã có pipeline và
+Docker one-shot, nhưng chưa kích hoạt lịch cloud hoặc chạy live sync. Assistant
+có thể dùng catalog mới tại `data/daily/assistant-catalog.json` sau mỗi job, thay
+cho catalog ingestion cũ khi document đã được cập nhật. Screenshot CLI là bằng chứng API, không
 tự động thay thế yêu cầu screenshot AI Studio của đề.
