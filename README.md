@@ -26,7 +26,7 @@ python -m scripts.clean_articles --input-dir data/staging/help_center/20261217T1
 
 **Cleaner:** dùng BeautifulSoup4 và markdownify; giữ metadata, H1–H6, relative links, lists, code và tables. Bỏ script/style/navigation/ads/footer; hộp một cột có block content chuyển thành đoạn có cấu trúc, video thành link. Output `data/processed/articles/{id}-{slug}.md`, có manifest mỗi run trong `manifests/`. Rerun tái sử dụng file giống hệt; file khác nội dung được giữ và báo conflict. Không xóa raw/output cũ; processed data được ignore. Dataset local phải có `manifest.json` và `articles/{id}.json`.
 
-**File Search:** create/reuse store → upload chống trùng SHA-256 → poll indexing → ACTIVE → Interactions + File Search → answer/citations. Fixture giả lập đã PASS; chưa nối crawler/Cleaner với Gemini upload.
+**File Search:** fixture có create/reuse store; [batch ingestion](docs/knowledge-base-ingestion.md) chỉ dùng Store đã cấu hình, đọc manifest Markdown → SHA-256 dedup → resumable indexing → ACTIVE → query/citations. Có checkpoint và ánh xạ citation về Article URL; không crawl/clean lại. Corpus chưa có bài hướng dẫn thêm YouTube video.
 
 **Embedding/chunking:** Gemini quản lý `models/gemini-embedding-2`; tối đa 200 tokens/chunk, overlap 20. Không tự dựng vector database hoặc báo số chunk thực tế khi API không cung cấp.
 

@@ -1,7 +1,6 @@
 """Run with: python -m scripts.test_file_search (makes real API calls)."""
 
 import argparse
-from contextlib import contextmanager
 import logging
 import os
 from pathlib import Path
@@ -12,26 +11,13 @@ from google import genai
 from google.genai import errors, types
 
 from src.knowledge_base import FileSearchError
+from src.knowledge_base.locking import single_run
 from src.knowledge_base.query import query_store
 from src.knowledge_base.store_manager import get_or_create_store
 from src.knowledge_base.uploader import upload_markdown
 
 ROOT = Path(__file__).resolve().parents[1]
 LOGGER = logging.getLogger("optibot.file_search_test")
-
-
-@contextmanager
-def single_run(path: Path):
-    """Avoid duplicate stores/uploads from concurrent local test runs."""
-    try:
-        descriptor = os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
-    except FileExistsError:
-        raise FileSearchError("Một test khác đang chạy; nếu đã crash, kiểm tra rồi xóa file lock.") from None
-    try:
-        os.close(descriptor)
-        yield
-    finally:
-        path.unlink()
 
 
 def main() -> int:

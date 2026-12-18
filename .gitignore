@@ -20,3 +20,4 @@ data/.file_search_state.json
 *.lock
 data/staging/
 data/processed/
+data/knowledge_base/
