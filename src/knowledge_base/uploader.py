@@ -38,11 +38,14 @@ def upload_markdown(
     timeout_seconds: float = 180,
     poll_seconds: float = 2,
     checkpoint=None,
+    defer_completion=False,
 ) -> UploadResult:
     """Skip identical remote content; resume pending operations after timeout.
 
     A submitting marker blocks automatic retries after an ambiguous upload error.
     The test runner locks this state across processes. No remote data is deleted.
+    Daily Job may defer poll/completion callbacks to its final atomic Article
+    checkpoint; submitting and initial operation-ID callbacks are never deferred.
     """
     if timeout_seconds <= 0 or poll_seconds <= 0:
         raise ValueError("Timeout and polling interval must be positive.")
@@ -52,9 +55,9 @@ def upload_markdown(
     display_name = f"optibot-sha256-{digest}.md"
     state = json.loads(state_path.read_text(encoding="utf-8")) if state_path.exists() else {}
 
-    def persist():
+    def persist(*, durable=True):
         _save_state(state_path, state)
-        if checkpoint:
+        if checkpoint and durable:
             checkpoint()
     key = f"{store_name}:{digest}"
     entry = state.get(key, {})
@@ -89,7 +92,7 @@ def upload_markdown(
     if matches:
         document_name = wait_document(matches[0])
         state[key] = {"document_name": document_name, "status": "active"}
-        persist()
+        persist(durable=not defer_completion)
         LOGGER.info("Skip duplicate: %s", file_path.name)
         return UploadResult(document_name, False)
 
@@ -128,7 +131,7 @@ def upload_markdown(
         pause()
         operation = client.operations.get(operation)
         state[key] = {"status": "indexing", "operation": operation.model_dump(mode="json")}
-        persist()
+        persist(durable=not defer_completion)
     if operation.error:
         raise FileSearchError("Operation indexing thất bại; không in payload API để bảo vệ secret.")
     if not operation.response or not operation.response.document_name:
@@ -136,6 +139,6 @@ def upload_markdown(
     document = client.file_search_stores.documents.get(name=operation.response.document_name)
     document_name = wait_document(document)
     state[key] = {"document_name": document_name, "status": "active"}
-    persist()
+    persist(durable=not defer_completion)
     LOGGER.info("Indexing: complete")
     return UploadResult(document_name, uploaded)

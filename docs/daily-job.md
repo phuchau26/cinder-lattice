@@ -112,30 +112,68 @@ For a shell environment instead, pass `-e API_KEY` (or `-e GEMINI_API_KEY`) and
 The [scheduled workflow](../.github/workflows/daily-job.yml) builds/runs Docker
 on a standard Ubuntu GitHub-hosted runner, with shared concurrency group
 `optibot-daily-sync` and no cancel-in-progress. Local runs have a filesystem lock.
-Do not run another local writer, ingestion tool, or other repository against
-the same Store concurrently; there is no distributed cross-client lock/CAS.
+Cooperating Release writers additionally take an exclusive asset named
+`checkpoint-writer-lock.json`. GitHub's unique asset-name constraint selects one
+owner atomically; a competing writer fails closed. The lock spans load through
+publication/pruning, with no expiry/automatic stealing. Clients must use the
+context manager; normal exit releases only the owned asset ID. A closed client
+cannot later overwrite newer state. Workflow concurrency and the local lock
+remain enabled. Older clients/ingestion tools that ignore this lock must not
+write the same Store concurrently.
 
 Ephemeral runners restore state from the `optibot-daily-state` GitHub Release.
 Each critical checkpoint synchronously uploads one checksum-named JSON asset
-containing sync and uploader state together, including pending Markdown.
+containing sync and uploader state together, including pending Markdown. Daily
+Job coalesces local-only phase/poll/completion changes: a new upload requires
+three remote publications (combined pending+submitting, operation ID, final ACTIVE
+commit); an update adds a checkpoint before old-document deletion. The new doc
+is rechecked ACTIVE after that checkpoint's potentially long quota wait. A skipped
+article has zero remote writes. Standalone uploader behavior is unchanged.
 An upload/submitting marker must be durably acknowledged before the Gemini
 POST is sent. The operation ID is saved as soon as available; a crash between
 POST and checkpoint is recovered through remote SHA-256 identity, or stops on
 an ambiguous marker. Reads verify checksum and fail closed on missing/corrupt
 latest state; there is no silent fallback to an empty or older snapshot.
 
-Only three completed checkpoint generations are retained; older matching assets
-are pruned after a new confirmed upload. No source state is committed to Git.
+Every replacement is downloaded and SHA-256/size verified before it is committed
+or any older checkpoint is deleted. An ambiguous POST response is reconciled by
+the same asset name/content; retries keep that exact name, so a lost response
+cannot create a second asset for that attempt. Missing/corrupt readback fails
+closed and preserves older checkpoints. Load before write is mandatory.
+
+The asset inventory is cached under the exclusive writer lock. Pruning is
+batched every 20 publications, retaining the newest three snapshots after a
+successful prune; additional snapshots remain between batches. A prune failure
+is reported and retried, not silently ignored, and the verified replacement
+remains intact. No source state is committed to Git.
 Release assets survive runner cleanup and Actions artifact expiration, but
 deleting the release/assets or losing GitHub access still requires recovery.
 Published assets in a public repository are public: this adapter accepts only
 the public article/version metadata and rejects configured credentials. It is
 not a backend for private customer content. A failed remote write stops further
 mutations; local checkpoint remains available. Many checkpoints/read calls can
-hit GitHub API rate limits; the job then stops safely. Failed pruning is best
-effort and can leave extra older assets for later cleanup.
+hit GitHub API rate limits. Writes (POST/DELETE) are paced at least 10 seconds
+apart. Exponential backoff uses jitter, Retry-After seconds or HTTP dates, and
+primary rate-limit reset timestamps. A successful response showing remaining=0
+also defers the next request until reset. Secondary limits without Retry-After
+wait at least a minute. There are five attempts and a bounded 3700-second wait
+budget per request; if a server-directed wait exceeds that budget, stop instead
+of retrying early. Slow quota waits can extend the job until the workflow timeout.
 
-To activate after review (not performed automatically):
+403/429 with remaining=0 is a primary limit; 429 or secondary/abuse messages or
+Retry-After identify secondary throttling. Other 401/403 errors are permanent,
+5xx and transport timeouts/connection failures are transient, and TLS errors are
+permanent. Diagnostic JSON/logs retain original exception type, HTTP status,
+sanitized message, method/endpoint and an allowlist: Retry-After, rate-limit
+limit/remaining/reset/resource/used, Date and X-GitHub-Request-Id. Authorization,
+cookies, arbitrary headers, query strings and configured/pattern-matched keys
+are excluded/redacted. Python exception chaining preserves the original cause.
+The job report includes `checkpoint_error`; finalization/lock-release failure
+updates the original report to success=false rather than leaving a success claim.
+
+The production workflow is already on main and has run. The following setup
+steps are for a **new installation only**; do not republish/bootstrap or change
+Secrets/enabled flags to recover the current production job:
 
 1. Put the workflow on the default branch via your reviewed PR. Both scheduled
    and manual workflow discovery require it there; pushing this feature branch
@@ -167,12 +205,11 @@ To activate after review (not performed automatically):
 [Workflow source](https://github.com/phuchau26/cinder-lattice/blob/feat/daily-job/.github/workflows/daily-job.yml),
 [daily runs/logs/artifacts](https://github.com/phuchau26/cinder-lattice/actions/workflows/daily-job.yml),
 [all Actions runs](https://github.com/phuchau26/cinder-lattice/actions).
-The daily runs page may be unavailable until default-branch activation.
 Open a run → `daily-sync` for logs; the run summary has a
 `daily-job-report-<run_id>-<attempt>` artifact (14-day retention), uploaded even
 after normal job failure. Forced termination before report finalization can
 leave a partial report; critical remote checkpoints are independent of artifact
-upload. No daily live run/log link is claimed before activation.
+upload. See the failed-run diagnosis and recovery below.
 
 Standard hosted runners in public repos are free; private-repo compute and
 artifact storage have allowances. Verify account usage and keep reports small,
@@ -215,9 +252,54 @@ with `--network none`; it also checks help/missing-config exit codes and that
 injected `.env`/generated-data canaries were excluded from the image. Local
 Docker build could not run because the Docker Desktop Linux daemon was absent;
 the smoke script itself passed on local Python. Consult the current CI run for
-container build/run results. No live Zendesk/Gemini sync, document deletion,
-checkpoint release publication, Secret configuration or scheduled deployment
-was performed during this implementation. The 42 ingested articles and fixture
-are unchanged. A true live daily run and recovery under real cloud failure,
-Free Tier capacity for the complete Help Center, and AI Studio Playground
-compatibility remain unverified.
+container build/run results. No live Zendesk/Gemini request, document deletion, production checkpoint write,
+Secret change or workflow dispatch is performed by the checkpoint fix. Live
+recovery of this fix and Free Tier capacity for the full Help Center remain
+unverified. AI Studio Playground compatibility also remains unverified.
+
+
+## Incident 50223919545 and safe resume
+
+[Failed production run](https://github.com/phuchau26/cinder-lattice/actions/runs/50223919545):
+399 discovered, 156 added, 36 skipped, one failed, 206 not reached. The failure
+was the second pending-state checkpoint for Article 4414539282067, before
+Gemini submission. The old State wrapper discarded the original GitHub/network
+exception; the precise historical HTTP cause cannot be recovered. Rate limiting
+remains a hypothesis, not a confirmed cause.
+
+The inspected Release asset 899465245 has SHA-256
+`39bd7f59722c4abc03652563a3464f9b059de69cdc96a64ccf1cd8845854b2a4`.
+It contains 198 active article records (42 original + 156 new), one pending
+Article with intact Markdown, and 156 active uploader records; no pending
+operation/cleanup. Prior read-only inspection confirmed 199 ACTIVE Gemini docs,
+including the fixture. These are previous inspection results, not new live
+Gemini checks during development of the fix.
+
+A generated mock checkpoint with this shape exercises all 399 discovered IDs:
+198 skip, 201 add (the pending article + 200 unseen), one resumed, no duplicate
+uploads of the 156 already indexed documents, no Gemini deletes. The remaining
+206 originally unprocessed included six original articles; therefore it does
+not mean 206 additional uploads. Another test resumes an actual stored SDK
+operation while document listing is empty. Failed final persistence reports a
+failure; resume reconciles the existing ACTIVE document without resubmission.
+
+After reviewing/merging the fix, confirm the production checkpoint is still the
+expected latest asset and no live job/writer lock is active. Dispatch a **new**
+run from the fixed main, preserving the remote state:
+
+```bash
+gh workflow run daily-job.yml --repo phuchau26/cinder-lattice --ref main -f confirm_live_sync=true
+gh run list --repo phuchau26/cinder-lattice --workflow daily-job.yml --limit 3
+```
+
+Do not use `gh run rerun 50223919545` to apply the fix: GitHub reruns reuse the
+[original SHA/ref](https://docs.github.com/en/actions/how-tos/manage-workflow-runs/re-run-workflows-and-jobs).
+Do not run default local `python main.py` against the stale 42-article local
+bootstrap, initialize an empty Store, republish bootstrap, or delete checkpoints.
+The workflow restores the latest Release checkpoint using `github-release`.
+
+A hard kill can leave `checkpoint-writer-lock.json`. There is deliberately no
+automatic expiry: inspect its owner/run_id and confirm that run/process has ended
+before an operator removes **only that lock asset**. Never remove a lock held by
+a live writer or remove checkpoint assets to bypass an error. No stale-lock
+removal is part of this development task.

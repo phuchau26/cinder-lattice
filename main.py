@@ -1,5 +1,6 @@
 """Run the incremental Help Center -> Gemini pipeline once, then exit."""
 
+from contextlib import nullcontext
 import argparse
 import json
 import logging
@@ -14,7 +15,7 @@ from google import genai
 from google.genai import types
 from src.daily.bootstrap import bootstrap
 from src.daily.pipeline import run_job
-from src.daily.remote import ReleaseCheckpoint
+from src.daily.remote import CheckpointError, ReleaseCheckpoint
 from src.daily.state import State, initialize
 from src.knowledge_base.ingestion import save_report
 from src.knowledge_base.locking import single_run
@@ -41,6 +42,7 @@ def main(argv=None):
     logging.basicConfig(level=logging.INFO, format='%(levelname)s %(message)s')
     for name in ('google', 'httpx', 'httpx2', 'httpcore'):
         logging.getLogger(name).setLevel(logging.CRITICAL)
+    report = None
     try:
         args.state_dir.mkdir(parents=True, exist_ok=True)
         with single_run(args.state_dir / '.daily.lock'):
@@ -57,23 +59,40 @@ def main(argv=None):
                 remote = ReleaseCheckpoint(os.getenv('GITHUB_REPOSITORY'), os.getenv('GITHUB_TOKEN'))
             elif os.getenv('DAILY_STATE_BACKEND', 'local') != 'local':
                 raise ValueError('Unknown state backend')
-            with genai.Client(api_key=key, http_options=types.HttpOptions(timeout=30_000)) as client:
-                if args.initialize_empty:
-                    if remote or list(client.file_search_stores.documents.list(parent=store)):
-                        raise ValueError('Initialization requires an empty Store and local backend')
-                    initialize(args.state_dir, store)
-                state = State(args.state_dir, store, remote)
-                with HelpCenterClient() as http:
-                    report = run_job(http, client, state, args.report_dir, page_size=args.page_size,
-                                     max_pages=args.max_pages, timeout=args.timeout)
+            with remote if remote else nullcontext():
+                with genai.Client(api_key=key, http_options=types.HttpOptions(timeout=30_000)) as client:
+                    if args.initialize_empty:
+                        if remote or list(client.file_search_stores.documents.list(parent=store)):
+                            raise ValueError('Initialization requires an empty Store and local backend')
+                        initialize(args.state_dir, store)
+                    state = State(args.state_dir, store, remote)
+                    with HelpCenterClient() as http:
+                        report = run_job(http, client, state, args.report_dir, page_size=args.page_size,
+                                         max_pages=args.max_pages, timeout=args.timeout)
+                    pipeline_success = report['success']
+                    report.update(success=False, finalization_pending=True)
+                    save_report(args.report_dir / (report['execution_id'] + '.json'), report)
+            report.update(success=pipeline_success, started_at=started_at,
+                          finished_at=datetime.now(timezone.utc).isoformat(),
+                          duration_seconds=round(time.monotonic() - started, 3))
+            report.pop('finalization_pending', None)
+            save_report(args.report_dir / (report['execution_id'] + '.json'), report)
             print(json.dumps({k: report[k] for k in ('execution_id', 'total_discovered', 'added', 'updated', 'skipped', 'failed', 'duration_seconds', 'success')}))
             return 0 if report['success'] else 1
     except Exception as error:
-        report = {'execution_id': uuid4().hex, 'timestamp': datetime.now(timezone.utc).isoformat(),
-                  'started_at': started_at, 'duration_seconds': round(time.monotonic() - started, 3),
-                  'total_discovered': 0, 'added': 0, 'updated': 0, 'skipped': 0, 'failed': 0,
-                  'success': False, 'phase': 'startup', 'error_type': type(error).__name__,
-                  'message': 'Job failed; configuration/checkpoint retained. Raw error suppressed.'}
+        if report is None:
+            report = {'execution_id': uuid4().hex, 'started_at': started_at,
+                      'total_discovered': 0, 'added': 0, 'updated': 0, 'skipped': 0, 'failed': 0,
+                      'phase': 'startup'}
+        else:
+            report['phase'] = 'finalization'
+        report.update(success=False, error_type=type(error).__name__,
+                      started_at=started_at,
+                      timestamp=datetime.now(timezone.utc).isoformat(),
+                      duration_seconds=round(time.monotonic() - started, 3),
+                      message='Job failed; configuration/checkpoint retained. See sanitized diagnostics.')
+        if isinstance(error, CheckpointError):
+            report['checkpoint_error'] = error.details
         save_report(args.report_dir / (report['execution_id'] + '.json'), report)
         print(report['message'], file=sys.stderr)
         return 1

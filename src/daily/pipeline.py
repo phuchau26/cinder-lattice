@@ -58,14 +58,14 @@ def finish_pending(client, state, item, *, timeout):
     work.write_bytes(body)
     if not pending.get('document_name'):
         pending['phase'] = 'upload/indexing'
-        state.save()
+        state.save(durable=False)
         result = upload_markdown(client, state.store_name, work, state.upload_path,
-                                 timeout_seconds=timeout, checkpoint=state.checkpoint)
+                                 timeout_seconds=timeout, checkpoint=state.checkpoint, defer_completion=True)
         if not valid_document(result.document_name, state.store_name):
             raise FileSearchError('Uploader returned a document outside this Store')
         pending['document_name'] = result.document_name
         pending['upload_status'] = 'uploaded_new' if result.uploaded else 'reused'
-        state.save()
+        state.save(durable=False)
     require_active(client, pending['document_name'])
     old = item.get('active')
     if old and old['document_name'] != pending['document_name']:
@@ -73,6 +73,8 @@ def finish_pending(client, state, item, *, timeout):
         state.save()
         # The ACTIVE check is mandatory on EVERY resume, not just the first run.
         def remove_old():
+            # Check again after a potentially long checkpoint quota wait, and on retries.
+            require_active(client, pending['document_name'])
             try:
                 client.file_search_stores.documents.delete(name=old['document_name'], config={'force': True})
             except Exception as error:
@@ -152,7 +154,7 @@ def run_job(http, client, state, report_dir, *, page_size=100, max_pages=1000, t
                     item['pending'] = {'kind': kind, 'markdown': markdown, 'content_hash': digest,
                                        'sha256': hashlib.sha256(markdown.encode('utf-8')).hexdigest(),
                                        'title': article.title, 'article_url': article.url, 'updated_at': article.updated_at}
-                    state.save()  # Remote acknowledgement is required before uploader submission.
+                    state.save(durable=False)  # Combined pending+submitting checkpoint is acknowledged before POST.
                     row['status'], row['upload_status'] = finish_pending(client, state, item, timeout=timeout)
                     row.update(indexing='ACTIVE', document_name=item['active']['document_name'])
             except Exception as error:
@@ -161,6 +163,8 @@ def run_job(http, client, state, report_dir, *, page_size=100, max_pages=1000, t
                            error_code=error_code(error),
                            error='Synchronization unconfirmed; checkpoint retained. Inspect pending state before retry.')
                 row['phase'] = item.get('pending', {}).get('phase', 'fetch/clean/checkpoint')
+                if isinstance(error, CheckpointError):
+                    row['checkpoint_error'] = error.details
                 record(row)
                 if isinstance(error, CheckpointError):
                     report['halt_reason'] = 'Durable persistence unavailable; stopping before further mutations'
@@ -174,6 +178,8 @@ def run_job(http, client, state, report_dir, *, page_size=100, max_pages=1000, t
     except Exception as error:
         report['fatal_error'] = {'type': type(error).__name__, 'error_code': error_code(error),
                                  'message': 'Discovery, Store, or persistence failed; no reset performed'}
+        if isinstance(error, CheckpointError):
+            report['fatal_error']['checkpoint_error'] = error.details
     finally:
         report['finished_at'] = datetime.now(timezone.utc).isoformat()
         report['duration_seconds'] = round(time.monotonic() - started, 3)
