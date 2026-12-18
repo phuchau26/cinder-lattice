@@ -19,6 +19,7 @@ from uuid import uuid4
 import requests
 
 from .errors import CheckpointError, safe_headers
+from .runtime import check_deadline
 
 TAG = 'optibot-daily-state'
 ASSET = re.compile(r'checkpoint-\d+-([a-f0-9]{64})\.json')
@@ -29,7 +30,8 @@ LOGGER = logging.getLogger(__name__)
 class ReleaseCheckpoint(AbstractContextManager):
     def __init__(self, repository, token, *, session=None, sleep=time.sleep,
                  clock=time.monotonic, now=time.time, jitter=random.random,
-                 attempts=5, max_wait=3700, write_interval=10, prune_every=20):
+                 attempts=5, max_wait=3700, write_interval=10, prune_every=20,
+                 deadline=None, cleanup_timeout=120):
         if not re.fullmatch(r'[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+', repository or '') or not token:
             raise CheckpointError('GitHub repository/token required for persistent state')
         if attempts < 1 or max_wait < 0 or write_interval < 0 or prune_every < 1:
@@ -38,6 +40,7 @@ class ReleaseCheckpoint(AbstractContextManager):
         self.clock, self.now, self.jitter = clock, now, jitter
         self.attempts, self.max_wait = attempts, max_wait
         self.write_interval, self.prune_every = write_interval, prune_every
+        self.deadline, self.cleanup_timeout = deadline, cleanup_timeout
         self.session = session or requests.Session()
         self.session.trust_env = False
         self.base = f'https://api.github.com/repos/{repository}'
@@ -66,7 +69,9 @@ class ReleaseCheckpoint(AbstractContextManager):
 
     def _wait(self, seconds):
         # Split long quota waits into bounded intervals; never retry before reset.
+        check_deadline(self.deadline, reserve=seconds, clock=self.clock)
         while seconds > 0:
+            check_deadline(self.deadline, clock=self.clock)
             part = min(30, seconds)
             self.sleep(part)
             seconds -= part
@@ -113,6 +118,7 @@ class ReleaseCheckpoint(AbstractContextManager):
         waited = 0
         endpoint = urlsplit(url).path  # No query, credentials, or arbitrary headers in logs.
         for attempt in range(self.attempts):
+            check_deadline(self.deadline, clock=self.clock)
             pacing = max(0, self._quota_until - self.now())
             if method in ('POST', 'DELETE') and self._last_write is not None:
                 pacing = max(pacing, self.write_interval - (self.clock() - self._last_write))
@@ -125,7 +131,8 @@ class ReleaseCheckpoint(AbstractContextManager):
             try:
                 if method in ('POST', 'DELETE'):
                     self._last_write = self.clock()
-                response = self.session.request(method, url, timeout=(5, 60),
+                remaining = self.deadline - self.clock() if self.deadline is not None else 120
+                response = self.session.request(method, url, timeout=(min(5, remaining / 2), min(60, remaining / 2)),
                     headers={'Authorization': f'Bearer {self.token}',
                              'Accept': 'application/octet-stream' if binary else 'application/vnd.github+json',
                              'Content-Type': 'application/octet-stream' if method == 'POST' and 'data' in kwargs else 'application/json',
@@ -177,7 +184,12 @@ class ReleaseCheckpoint(AbstractContextManager):
             LOGGER.warning('Checkpoint retry: %s', json.dumps(error.details))
             if waited + delay > self.max_wait:
                 raise error from original
-            self._wait(delay); waited += delay
+            try:
+                self._wait(delay)
+            except CheckpointError as budget:
+                budget.details['blocked_retry'] = error.details
+                raise budget from original
+            waited += delay
         raise AssertionError('Unreachable retry loop')
 
     def release(self, *, create=False):
@@ -248,6 +260,10 @@ class ReleaseCheckpoint(AbstractContextManager):
                                 params={'name': name}, data=body, expected=(201,), recover=recover)
         try:
             asset = response.json()
+            if (name == LOCK and asset.get('name') == LOCK and asset.get('state') == 'uploaded'
+                    and asset.get('size') == len(body)):
+                # A successful exclusive POST proves ownership even if readback fails.
+                self._lock_id = asset['id']
             if self._inflight and self._inflight['name'] == name:
                 self._inflight['asset'] = asset
             self._verify(asset, body)
@@ -260,6 +276,7 @@ class ReleaseCheckpoint(AbstractContextManager):
             raise CheckpointError('Checkpoint writer is closed; create a fresh writer and load state', category='conflict')
         if self._lock_id is None:
             body = json.dumps({'owner': self._owner, 'run_id': os.getenv('GITHUB_RUN_ID'),
+                               'run_attempt': os.getenv('GITHUB_RUN_ATTEMPT'),
                                'created_at': datetime.now(timezone.utc).isoformat()}, sort_keys=True).encode()
             asset = self._upload(LOCK, body)
             self._lock_id = asset['id']
@@ -327,6 +344,8 @@ class ReleaseCheckpoint(AbstractContextManager):
     def close(self):
         with self._mutex:
             if self._lock_id is not None:
+                # Cleanup has a separate bounded reserve after the work deadline.
+                self.deadline = self.clock() + self.cleanup_timeout
                 response = self.request('DELETE', self.base + f'/releases/assets/{self._lock_id}', expected=(204, 404))
                 response.close()
                 self._lock_id = None

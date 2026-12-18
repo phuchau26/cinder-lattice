@@ -303,3 +303,64 @@ automatic expiry: inspect its owner/run_id and confirm that run/process has ende
 before an operator removes **only that lock asset**. Never remove a lock held by
 a live writer or remove checkpoint assets to bypass an error. No stale-lock
 removal is part of this development task.
+
+
+## Pre-merge runtime and usage review
+
+Review of d903742 found that a 20-item prune (200+ seconds at the configured
+write pace) could exhaust the uploader's 180-second indexing timer before it
+polled Gemini. Indexing now excludes time spent waiting for GitHub checkpoints;
+a separate work deadline still bounds the overall job.
+
+A fake-clock run of the actual Release backend with the four retained production
+snapshots and 201 uploads makes 603 checkpoint POSTs, 601 snapshot DELETEs and
+one final lock DELETE (plus one initial lock POST). Pruning remains batched,
+all writes stay 10 seconds apart, and replacement readbacks are verified.
+
+| Per-article ACTIVE wait after operation checkpoint | Simulated processing time | Peak GitHub REST calls/hour |
+|---|---:|---:|
+| 10 seconds | 200.8 minutes | 540 |
+| 30 seconds | 267.8 minutes | 408 |
+| 60 seconds | 368.3 minutes | 299 |
+
+These are no-error timing models, not live measurements or completion promises.
+Allow roughly **3.5–4.75 hours** for normal 10–30 second indexing plus network,
+discovery and skipped-document reads. A minute of indexing per document already
+exceeds the existing 330-minute workflow job timeout. The 180-second per-file
+indexing ceiling does not imply all 201 can fit in one execution. Throttling,
+source changes or additional updates can extend the work further.
+
+The workflow therefore passes `--max-duration 18000` (300-minute work budget),
+with a 315-minute Docker step and the existing 330-minute job limit. Admission
+stops with a six-minute reserve before another Article; deferred counts and
+success=false make partial completion explicit. Checkpoint waits/requests and
+indexing polls check the work deadline, while lock cleanup gets a separate
+120-second bounded reserve. HTTP timeouts shrink near the deadline. Build and
+artifact steps have 10- and 3-minute caps. This reserves room for report upload
+instead of relying on the Actions hard timeout to stop the container.
+
+Docker runs with init/signal forwarding and a stop trap. Python handles SIGTERM
+by unwinding resource contexts and attempting owned-lock release. The container
+receives GITHUB_RUN_ID/ATTEMPT, which are recorded in the lock for recovery.
+A normal acknowledged lock POST is owned before checksum readback, so a readback
+failure can release that lock. Hard kills, a dead runner, exhausted GitHub quota
+or revoked authorization can still prevent cleanup. No lock is automatically
+stolen or expired. Check the recorded Actions run/attempt and ensure all writers
+have stopped before manually removing only the stale lock asset. Never remove
+snapshots or bootstrap to work around a stale lock.
+
+A deadline/cancellation between the submitting checkpoint and Gemini submission
+can leave an ambiguous submitting marker; hash reconciliation is attempted, and
+absence of a confirmed document fails closed for inspection. No blind retry is
+introduced to hide this cross-service ambiguity.
+
+The no-error model stays below the documented 1000 REST requests/hour repository
+budget and roughly 360 content writes/hour versus the general 500/hour ceiling.
+Retries and other consumers can still trigger limits; headers/backoff remain
+necessary. The repository is public and uses standard Ubuntu runners, whose
+compute is free. A 3.5–4.75 hour run still occupies a runner for about 210–285
+minutes; private repositories would consume their plan's allowance. Reports keep
+14-day retention and share artifact storage quotas; no paid spending or quota
+settings are changed. See [runner limits](https://docs.github.com/en/actions/reference/limits),
+[Actions billing](https://docs.github.com/en/billing/concepts/product-billing/github-actions)
+and [REST rate limits](https://docs.github.com/en/rest/using-the-rest-api/rate-limits-for-the-rest-api).

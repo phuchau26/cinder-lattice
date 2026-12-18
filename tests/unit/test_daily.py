@@ -465,7 +465,7 @@ def test_lock_release_failure_marks_original_run_failed(case,monkeypatch):
         assert interim['success'] is False and interim['finalization_pending']
         raise CheckpointError('Forbidden',category='permanent_http',status=403)
     remote.__exit__.side_effect=close_failure
-    monkeypatch.setattr(entry,'ReleaseCheckpoint',lambda *_:remote)
+    monkeypatch.setattr(entry,'ReleaseCheckpoint',lambda *_,**__:remote)
     context=MagicMock();context.__enter__.return_value=case.client
     monkeypatch.setattr(entry.genai,'Client',MagicMock(return_value=context))
     monkeypatch.setattr(entry,'HelpCenterClient',lambda:case.http)
@@ -476,3 +476,14 @@ def test_lock_release_failure_marks_original_run_failed(case,monkeypatch):
     report=json.loads(reports[0].read_text())
     assert not report['success'] and report['phase']=='finalization' and report['added']==1
     assert report['checkpoint_error']['http_status']==403
+
+
+
+def test_runtime_budget_defers_articles_without_mutation(case):
+    import time
+    report=pipeline.run_job(case.http,case.client,case.state,case.root/'reports',deadline=time.monotonic()+100)
+    assert not report['success'] and report['deferred']==1
+    assert report['failed']==0 and report['total_discovered']==1 and 'budget' in report['halt_reason'].lower()
+    assert not case.state.data['articles']
+    case.client.file_search_stores.upload_to_file_search_store.assert_not_called()
+    case.client.file_search_stores.documents.delete.assert_not_called()

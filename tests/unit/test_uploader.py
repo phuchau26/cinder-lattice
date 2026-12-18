@@ -267,3 +267,25 @@ def test_corrupt_state_stops_before_upload(client, case):
 
     client.file_search_stores.upload_to_file_search_store.assert_not_called()
     assert case.state.read_text(encoding="utf-8") == "not valid JSON"
+
+
+
+def test_checkpoint_pruning_wait_does_not_consume_indexing_timeout(client,case):
+    client.file_search_stores.upload_to_file_search_store.return_value=operation(done=False)
+    client.operations.get.return_value=operation()
+    calls=[]
+    def checkpoint():
+        calls.append(True);case.clock.now+=240
+    result=upload(client,case,timeout_seconds=5,poll_seconds=1,checkpoint=checkpoint,defer_completion=True)
+    assert result.document_name==DOCUMENT and len(calls)==2
+    assert case.clock.sleeps==[1] and case.clock.now==481
+    assert saved(case)[case.key]['status']=='active'
+
+
+def test_job_deadline_blocks_submission_after_checkpoint_wait(client,case):
+    from src.daily.errors import CheckpointError
+    def checkpoint():case.clock.now+=240
+    with pytest.raises(CheckpointError) as caught:
+        upload(client,case,checkpoint=checkpoint,job_deadline=100)
+    assert caught.value.details['category']=='runtime_budget'
+    client.file_search_stores.upload_to_file_search_store.assert_not_called()

@@ -404,3 +404,96 @@ def test_bootstrap_publisher_reports_sanitized_original_error(tmp_path,monkeypat
     output=capsys.readouterr().out
     assert '403' in output and 'HTTPError' in output and 'unit-token' not in output
     backend.__exit__.assert_called_once()
+
+
+
+def test_work_deadline_prevents_long_rate_wait_and_keeps_cause():
+    session=MemoryGitHub();clock=Clock()
+    session.request=MagicMock(return_value=session.response(403,{'message':'API rate limit exceeded'},headers={'X-RateLimit-Remaining':'0','X-RateLimit-Reset':'1100'}))
+    backend=retry_backend(session,clock,deadline=1010)
+    with pytest.raises(CheckpointError) as caught:backend.request('GET',backend.base+'/test')
+    assert caught.value.details['category']=='runtime_budget'
+    assert caught.value.details['blocked_retry']['http_status']==403
+    assert isinstance(caught.value.__cause__,requests.HTTPError)
+    assert session.request.call_count==1 and not clock.waits
+
+
+def test_close_has_cleanup_reserve_after_work_deadline(remote):
+    backend,session=remote;backend.save(envelope(),initialize=True)
+    good=backend.last_digest;backend.deadline=backend.clock()-1
+    changed=envelope();changed['sync']['generation']=1
+    with pytest.raises(CheckpointError):backend.save(changed)
+    assert backend.last_digest==good
+    backend.close()
+    assert not any(a['name']=='checkpoint-writer-lock.json' for a in session.assets.values())
+    assert len([a for a in session.assets.values() if ASSET.fullmatch(a['name'])])==1
+
+
+def test_lock_acknowledged_before_failed_readback_is_cleaned_up(remote):
+    backend,session=remote;backend.save(envelope(),initialize=True);backend.close()
+    known={a['id'] for a in session.assets.values()};original=session.request
+    def bad_lock_read(method,url,**kwargs):
+        response=original(method,url,**kwargs)
+        if method=='GET' and '/releases/assets/' in url:
+            asset=session.assets[int(url.rsplit('/',1)[-1])]
+            if asset['name']=='checkpoint-writer-lock.json':return session.response(body=b'broken')
+        return response
+    session.request=bad_lock_read
+    fresh=ReleaseCheckpoint('owner/repo','unit-token',session=session,sleep=lambda *_:None,write_interval=0)
+    with pytest.raises(CheckpointError):
+        with fresh:fresh.load()
+    assert set(session.assets)==known
+
+
+def test_sigterm_unwinds_owned_lock_and_restores_handler(remote):
+    import signal
+    from src.daily.runtime import termination_guard
+    backend,session=remote;previous=signal.getsignal(signal.SIGTERM)
+    with pytest.raises(CheckpointError) as caught:
+        with termination_guard(),backend:
+            backend.save(envelope(),initialize=True)
+            signal.getsignal(signal.SIGTERM)(signal.SIGTERM,None)
+    assert caught.value.details['category']=='interrupted'
+    assert signal.getsignal(signal.SIGTERM)==previous
+    assert not any(a['name']=='checkpoint-writer-lock.json' for a in session.assets.values())
+
+
+def simulate_remaining_uploads(index_seconds):
+    clock=Clock();session=MemoryGitHub()
+    backend=retry_backend(session,clock);backend.write_interval=10
+    data=envelope();backend.save(data,initialize=True)
+    for generation in range(3):
+        data['sync']['generation']=generation;backend.save(data)
+    backend.close()
+    writer=retry_backend(session,clock);writer.write_interval=10
+    writer.load();start=clock.value;request_times=[];original=session.request
+    def timed(method,url,**kwargs):
+        request_times.append((method,clock.value));return original(method,url,**kwargs)
+    session.request=timed
+    for article_id in range(201):
+        for phase in ('submitting','operation','active'):
+            if phase=='active':clock.sleep(index_seconds)
+            data['sync']['generation']=[article_id,phase];writer.save(data)
+    writer.close()
+    maximum=0
+    for _,point in request_times:
+        maximum=max(maximum,sum(point-3600<t<=point for _,t in request_times))
+    return {'minutes':(clock.value-start)/60,'posts':sum(m=='POST' for m,_ in request_times),
+            'deletes':sum(m=='DELETE' for m,_ in request_times),'peak_requests_per_hour':maximum}
+
+
+@pytest.mark.parametrize('index_seconds,lower,upper',[(10,200,205),(30,265,272)])
+def test_201_upload_request_budget_and_timing(index_seconds,lower,upper):
+    result=simulate_remaining_uploads(index_seconds)
+    assert result['posts']==603 and result['deletes']==602
+    assert lower<=result['minutes']<=upper
+    assert result['peak_requests_per_hour']<1000
+
+
+
+def test_lock_records_cloud_run_identity_for_manual_recovery(remote,monkeypatch):
+    monkeypatch.setenv('GITHUB_RUN_ID','12345');monkeypatch.setenv('GITHUB_RUN_ATTEMPT','2')
+    backend,session=remote;backend.save(envelope(),initialize=True)
+    lock=json.loads(session.payloads[backend._lock_id])
+    assert lock['run_id']=='12345' and lock['run_attempt']=='2'
+    backend.close()

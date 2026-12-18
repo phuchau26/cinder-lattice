@@ -19,6 +19,7 @@ from src.scraper import RateLimitError
 
 from .state import content_hash, valid_document
 from .remote import CheckpointError
+from .runtime import check_deadline
 
 LOGGER = logging.getLogger(__name__)
 
@@ -49,7 +50,8 @@ def require_active(client, name):
         raise FileSearchError('Document is not confirmed ACTIVE')
 
 
-def finish_pending(client, state, item, *, timeout):
+def finish_pending(client, state, item, *, timeout, deadline=None):
+    check_deadline(deadline)
     pending = item['pending']
     body = pending['markdown'].encode('utf-8')
     if hashlib.sha256(body).hexdigest() != pending['sha256']:
@@ -60,7 +62,8 @@ def finish_pending(client, state, item, *, timeout):
         pending['phase'] = 'upload/indexing'
         state.save(durable=False)
         result = upload_markdown(client, state.store_name, work, state.upload_path,
-                                 timeout_seconds=timeout, checkpoint=state.checkpoint, defer_completion=True)
+                                 timeout_seconds=timeout, checkpoint=state.checkpoint, defer_completion=True,
+                                 job_deadline=deadline)
         if not valid_document(result.document_name, state.store_name):
             raise FileSearchError('Uploader returned a document outside this Store')
         pending['document_name'] = result.document_name
@@ -73,6 +76,7 @@ def finish_pending(client, state, item, *, timeout):
         state.save()
         # The ACTIVE check is mandatory on EVERY resume, not just the first run.
         def remove_old():
+            check_deadline(deadline)
             # Check again after a potentially long checkpoint quota wait, and on retries.
             require_active(client, pending['document_name'])
             try:
@@ -96,13 +100,15 @@ def finish_pending(client, state, item, *, timeout):
             save_report(state.upload_path, uploads)
     disposition = pending['kind']
     status = pending.get('upload_status', 'reused')
+    check_deadline(deadline)
     item['active'] = {k: v for k, v in pending.items() if k not in {'markdown', 'kind', 'upload_status', 'phase'}}
     del item['pending']
     state.save()
     return disposition, status
 
 
-def run_job(http, client, state, report_dir, *, page_size=100, max_pages=1000, timeout=180):
+def run_job(http, client, state, report_dir, *, page_size=100, max_pages=1000, timeout=180,
+            deadline=None, article_reserve=360):
     started = time.monotonic()
     report = {'execution_id': uuid4().hex, 'started_at': datetime.now(timezone.utc).isoformat(),
               'store_name': state.store_name, 'total_discovered': 0, 'added': 0, 'updated': 0,
@@ -117,9 +123,11 @@ def run_job(http, client, state, report_dir, *, page_size=100, max_pages=1000, t
                     row.get('upload_status', 'not_started'), row.get('indexing', 'unconfirmed'))
 
     try:
+        check_deadline(deadline)
         retry_read(lambda: client.file_search_stores.get(name=state.store_name))
         discovered_ids = set()
         def page_seen(number, payload):
+            check_deadline(deadline)
             discovered_ids.update(a['id'] for a in payload.get('articles', []) if isinstance(a, dict) and type(a.get('id')) is int)
             report['total_discovered'] = len(discovered_ids)
             report['pages_fetched'] = number
@@ -132,14 +140,20 @@ def run_job(http, client, state, report_dir, *, page_size=100, max_pages=1000, t
         ids = [a.id for a in discovery.articles]
         ids += [int(k) for k, v in state.data['articles'].items() if v.get('pending') and int(k) not in ids]
         for article_id in ids:
+            try:
+                check_deadline(deadline, reserve=article_reserve)
+            except CheckpointError:
+                report['halt_reason'] = 'Work budget reached; remaining articles deferred for safe resume'
+                break
             row = {'id': article_id, 'status': 'failed', 'upload_status': 'not_started', 'indexing': 'unconfirmed'}
             item = state.data['articles'].setdefault(str(article_id), {})
             try:
                 resumed = None
                 if item.get('pending'):
-                    resumed, row['upload_status'] = finish_pending(client, state, item, timeout=timeout)
+                    resumed, row['upload_status'] = finish_pending(client, state, item, timeout=timeout, deadline=deadline)
                     report['resumed'] += 1
                 article = fetch_article(http, article_id)
+                check_deadline(deadline)
                 if article is None:
                     raise FileSearchError('Article unavailable (404/410); existing document preserved')
                 raw = asdict(article)
@@ -155,7 +169,7 @@ def run_job(http, client, state, report_dir, *, page_size=100, max_pages=1000, t
                                        'sha256': hashlib.sha256(markdown.encode('utf-8')).hexdigest(),
                                        'title': article.title, 'article_url': article.url, 'updated_at': article.updated_at}
                     state.save(durable=False)  # Combined pending+submitting checkpoint is acknowledged before POST.
-                    row['status'], row['upload_status'] = finish_pending(client, state, item, timeout=timeout)
+                    row['status'], row['upload_status'] = finish_pending(client, state, item, timeout=timeout, deadline=deadline)
                     row.update(indexing='ACTIVE', document_name=item['active']['document_name'])
             except Exception as error:
                 # Never persist raw exception text/payloads or credentials.
@@ -174,7 +188,8 @@ def run_job(http, client, state, report_dir, *, page_size=100, max_pages=1000, t
                     break
             else:
                 record(row)
-        report['success'] = report['failed'] == 0 and not any(v.get('pending') for v in state.data['articles'].values())
+        report['deferred'] = len(ids) - len(report['articles'])
+        report['success'] = report['failed'] == 0 and not report.get('halt_reason') and not any(v.get('pending') for v in state.data['articles'].values())
     except Exception as error:
         report['fatal_error'] = {'type': type(error).__name__, 'error_code': error_code(error),
                                  'message': 'Discovery, Store, or persistence failed; no reset performed'}
