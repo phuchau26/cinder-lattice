@@ -21,3 +21,5 @@ data/.file_search_state.json
 data/staging/
 data/processed/
 data/knowledge_base/
+data/daily/
+data/daily-reports/

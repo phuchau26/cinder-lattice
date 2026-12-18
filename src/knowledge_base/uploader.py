@@ -37,6 +37,7 @@ def upload_markdown(
     state_path: Path,
     timeout_seconds: float = 180,
     poll_seconds: float = 2,
+    checkpoint=None,
 ) -> UploadResult:
     """Skip identical remote content; resume pending operations after timeout.
 
@@ -50,6 +51,11 @@ def upload_markdown(
     digest = hashlib.sha256(file_path.read_bytes()).hexdigest()
     display_name = f"optibot-sha256-{digest}.md"
     state = json.loads(state_path.read_text(encoding="utf-8")) if state_path.exists() else {}
+
+    def persist():
+        _save_state(state_path, state)
+        if checkpoint:
+            checkpoint()
     key = f"{store_name}:{digest}"
     entry = state.get(key, {})
     deadline = time.monotonic() + timeout_seconds
@@ -83,7 +89,7 @@ def upload_markdown(
     if matches:
         document_name = wait_document(matches[0])
         state[key] = {"document_name": document_name, "status": "active"}
-        _save_state(state_path, state)
+        persist()
         LOGGER.info("Skip duplicate: %s", file_path.name)
         return UploadResult(document_name, False)
 
@@ -99,7 +105,7 @@ def upload_markdown(
     else:
         # Save BEFORE sending so an interrupted/ambiguous request is not retried blindly.
         state[key] = {"status": "submitting"}
-        _save_state(state_path, state)
+        persist()
         operation = client.file_search_stores.upload_to_file_search_store(
             file=str(file_path),
             file_search_store_name=store_name,
@@ -115,14 +121,14 @@ def upload_markdown(
         )
         uploaded = True
         state[key] = {"status": "indexing", "operation": operation.model_dump(mode="json")}
-        _save_state(state_path, state)
+        persist()
 
     while not operation.done:
         LOGGER.info("Indexing operation %s: pending", operation.name)
         pause()
         operation = client.operations.get(operation)
         state[key] = {"status": "indexing", "operation": operation.model_dump(mode="json")}
-        _save_state(state_path, state)
+        persist()
     if operation.error:
         raise FileSearchError("Operation indexing thất bại; không in payload API để bảo vệ secret.")
     if not operation.response or not operation.response.document_name:
@@ -130,6 +136,6 @@ def upload_markdown(
     document = client.file_search_stores.documents.get(name=operation.response.document_name)
     document_name = wait_document(document)
     state[key] = {"document_name": document_name, "status": "active"}
-    _save_state(state_path, state)
+    persist()
     LOGGER.info("Indexing: complete")
     return UploadResult(document_name, uploaded)

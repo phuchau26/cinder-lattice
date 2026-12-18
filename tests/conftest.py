@@ -21,6 +21,7 @@ def isolate_tests(monkeypatch, tmp_path):
     for name in (
         "GEMINI_API_KEY", "GOOGLE_API_KEY", "GEMINI_MODEL",
         "GEMINI_FILE_SEARCH_STORE_NAME", "GOOGLE_GENAI_USE_VERTEXAI",
+        "API_KEY", "DAILY_STATE_BACKEND", "GITHUB_REPOSITORY", "GITHUB_TOKEN", "GH_TOKEN", "GITHUB_SHA",
     ):
         monkeypatch.delenv(name, raising=False)
     monkeypatch.chdir(tmp_path)
