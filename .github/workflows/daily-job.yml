@@ -1,0 +1,63 @@
+name: Daily Help Center sync
+
+on:
+  schedule:
+    - cron: '0 1 * * *' # 01:00 UTC = 08:00 Asia/Ho_Chi_Minh (UTC+7)
+  workflow_dispatch:
+    inputs:
+      confirm_live_sync:
+        description: 'Run real Help Center/Gemini sync, including cleanup of superseded documents'
+        required: true
+        type: boolean
+        default: false
+
+concurrency:
+  group: optibot-daily-sync
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  daily-sync:
+    if: vars.DAILY_JOB_ENABLED == 'true' && (github.event_name == 'schedule' || inputs.confirm_live_sync)
+    runs-on: ubuntu-latest
+    timeout-minutes: 330
+    permissions:
+      contents: write # Checkpoint release assets, never commit state to a branch.
+    env:
+      GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+      API_KEY: ${{ secrets.API_KEY }}
+      GEMINI_FILE_SEARCH_STORE_NAME: ${{ vars.GEMINI_FILE_SEARCH_STORE_NAME }}
+      GITHUB_TOKEN: ${{ github.token }}
+      GITHUB_REPOSITORY: ${{ github.repository }}
+      GITHUB_SHA: ${{ github.sha }}
+      GEMINI_MODEL: ${{ vars.GEMINI_MODEL || 'gemini-3.5-flash-lite' }}
+      DAILY_STATE_BACKEND: github-release
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: Validate configuration
+        shell: bash
+        run: |
+          test -n "${GEMINI_API_KEY:-${API_KEY:-}}" || { echo 'Configure Gemini API key secret'; exit 1; }
+          test -n "$GEMINI_FILE_SEARCH_STORE_NAME" || { echo 'Configure existing Store variable'; exit 1; }
+      - name: Build one-shot Docker image
+        run: docker build -t optibot-daily .
+      - name: Run sync with synchronous durable checkpoints
+        run: |
+          mkdir -p data/daily data/daily-reports
+          docker run --rm \
+            -e GEMINI_API_KEY -e API_KEY -e GEMINI_FILE_SEARCH_STORE_NAME -e GEMINI_MODEL \
+            -e GITHUB_TOKEN -e GITHUB_REPOSITORY -e GITHUB_SHA -e DAILY_STATE_BACKEND \
+            -v "$PWD/data/daily:/app/data/daily" \
+            -v "$PWD/data/daily-reports:/app/data/daily-reports" optibot-daily
+      - name: Upload job reports (including failures)
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: daily-job-report-${{ github.run_id }}-${{ github.run_attempt }}
+          path: data/daily-reports/*.json
+          if-no-files-found: warn
+          retention-days: 14

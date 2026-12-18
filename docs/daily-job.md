@@ -1,0 +1,223 @@
+# Daily Job & incremental sync
+
+## Architecture and state machine
+
+`main.py` is a one-shot entry point, not an HTTP server. It reuses the anonymous
+Zendesk client (timeouts, retry/429), discovery pagination sorted by updated_at
+descending, article fetcher, BeautifulSoup/markdownify Cleaner, and the resumable
+Gemini uploader. Default discovery walks all public `en-us` pages; no list of
+42 IDs and no 30-article CLI cap. `--max-pages` (default 1000) is a safety ceiling:
+reaching it fails the job instead of silently declaring partial sync complete.
+Concurrent edits during pagination can still change a snapshot; the next daily
+scan reconciles it. Private/localized articles are out of scope.
+
+For each Article ID, SHA-256 is computed over canonical JSON containing ID,
+title, Article URL and raw HTML. A missing active ID is `added`, a changed hash
+is `updated`, and an unchanged hash with a confirmed ACTIVE document is `skipped`.
+Timestamp-only edits are skipped, so the stored document keeps its last ingested
+timestamp until a content/title/URL change. Raw HTML formatting changes count as
+updates. The rendered Markdown has a separate SHA-256 for uploader identity.
+
+State holds one `active` and optional `pending` version per ID. The pending
+Markdown, old/new identities, phase, uploader operation and submission marker
+are checkpointed before mutations. New documents must be ACTIVE before old
+documents can be deleted (`documents.delete(..., config={"force": True})`).
+Only the tracked superseded version is removed, never unrelated docs/fixture.
+The old delete must then be confirmed by GET returning 404. A delete failure
+keeps cleanup pending and fails the job. Resume checks the new ACTIVE state
+again and retries cleanup without another upload; deletion returning 404 is
+idempotent. Confirmed retired uploader identities are removed from operation
+state so a future content reversion can be uploaded legitimately.
+
+**No atomic swap:** old/new can briefly coexist, or coexist longer if cleanup
+fails. The job does not claim success in that condition. The local exported
+`data/daily/assistant-catalog.json` excludes a pending Article so Assistant fails
+closed on its citations; use this catalog instead of obsolete ingestion reports.
+External clients querying the Store directly are not protected by that local
+catalog. A strict zero-overlap requirement needs query-time version filtering
+or a blue/green Store design; neither is claimed here.
+
+Unchanged docs are not uploaded; each skipped document is checked ACTIVE.
+Missing/404 source articles are failed/preserved, not automatically deleted.
+There is no unpublish/removal policy. Indexing failure never promotes pending
+state to active. An ambiguous submitting marker is not blindly retried: the
+uploader first checks server-side hash identity, otherwise fails for inspection.
+Safe reads and idempotent deletes retry transient failures; POST uploads do not.
+Quota/auth rejection halts the batch. No Store creation or Billing changes.
+
+## Local setup and existing 42-article bootstrap
+
+Install `requirements.txt`, keep `.env` intact and configure an existing Store.
+`GEMINI_API_KEY` takes precedence, with `API_KEY` as fallback. Daily Job uses
+File Search indexing, not the generation model; `GEMINI_MODEL` is for Assistant.
+
+Bootstrap the current corpus **offline**, once, without reuploading:
+
+```powershell
+$base = 'data/knowledge_base/ingestion-rerun.json'
+$extra = 'data/knowledge_base/supplemental-12-20261218T014035Z-d5b461be/rerun.json'
+python main.py --bootstrap-catalog $base --bootstrap-catalog $extra
+```
+
+This follows the reports to Cleaner manifests and raw Article JSON, verifies
+Markdown hashes and exact raw-to-Markdown rendering, then adopts existing doc
+identities. It refuses to overwrite state. Offline adoption of all 42 existing
+articles was verified locally; it is based on the earlier verified ingestion,
+not a new remote inventory check. The real run rechecks ACTIVE documents.
+State/runtime files are Git ignored. A fresh clone needs the existing local
+datasets/reports or a durable bootstrap; it cannot infer Article identity from
+opaque remote file names alone. Never delete state to force a rerun.
+
+For a configured Store with **zero documents only**, `python main.py
+--initialize-empty` explicitly initializes state and starts sync. It refuses
+nonempty Stores, including the current 43-document Store.
+
+Run/retry the job (real Help Center/Gemini requests):
+
+```powershell
+python main.py
+python main.py --state-dir data/daily --report-dir data/daily-reports --page-size 100 --timeout 180
+python -m scripts.ask_assistant --catalog data/daily/assistant-catalog.json --question 'How do I add a YouTube video?'
+```
+
+`sync.json` is the Article manifest, `uploads.json` the resumable SDK operation
+state. Reports are immutable per execution in `data/daily-reports/<id>.json`.
+They include UTC timestamps, duration, discovered/added/updated/skipped/failed,
+resumed count, per-article upload/indexing/cleanup information and sanitized
+error type/code. `success=false` or startup failure exits 1, success exits 0.
+Reports may have fewer processed than discovered articles after quota/fatal
+failure. Exception payloads and keys are never logged. A fatal discovery error
+is recorded separately from per-article failure counts.
+
+## Docker
+
+```powershell
+docker build -t optibot-daily .
+$runtime = (Resolve-Path data/daily).Path
+New-Item -ItemType Directory -Force data/daily-reports | Out-Null
+$reports = (Resolve-Path data/daily-reports).Path
+docker run --rm --env-file .env -v "${runtime}:/app/data/daily" -v "${reports}:/app/data/daily-reports" optibot-daily
+```
+
+Bootstrap before mounting runtime state. The image installs requirements and
+runs `python main.py` once; process exit code propagates directly. Dockerfile
+copies only source/scripts/requirements/main; `.dockerignore` additionally uses
+an allowlist. `.env`, Git history, screenshots, generated data, state and logs
+are excluded. `--env-file` injects secrets at runtime, never into image layers.
+For a shell environment instead, pass `-e API_KEY` (or `-e GEMINI_API_KEY`) and
+`-e GEMINI_FILE_SEARCH_STORE_NAME` after setting those variables securely.
+
+## Durable cloud state and activation
+
+The [scheduled workflow](../.github/workflows/daily-job.yml) builds/runs Docker
+on a standard Ubuntu GitHub-hosted runner, with shared concurrency group
+`optibot-daily-sync` and no cancel-in-progress. Local runs have a filesystem lock.
+Do not run another local writer, ingestion tool, or other repository against
+the same Store concurrently; there is no distributed cross-client lock/CAS.
+
+Ephemeral runners restore state from the `optibot-daily-state` GitHub Release.
+Each critical checkpoint synchronously uploads one checksum-named JSON asset
+containing sync and uploader state together, including pending Markdown.
+An upload/submitting marker must be durably acknowledged before the Gemini
+POST is sent. The operation ID is saved as soon as available; a crash between
+POST and checkpoint is recovered through remote SHA-256 identity, or stops on
+an ambiguous marker. Reads verify checksum and fail closed on missing/corrupt
+latest state; there is no silent fallback to an empty or older snapshot.
+
+Only three completed checkpoint generations are retained; older matching assets
+are pruned after a new confirmed upload. No source state is committed to Git.
+Release assets survive runner cleanup and Actions artifact expiration, but
+deleting the release/assets or losing GitHub access still requires recovery.
+Published assets in a public repository are public: this adapter accepts only
+the public article/version metadata and rejects configured credentials. It is
+not a backend for private customer content. A failed remote write stops further
+mutations; local checkpoint remains available. Many checkpoints/read calls can
+hit GitHub API rate limits; the job then stops safely. Failed pruning is best
+effort and can leave extra older assets for later cleanup.
+
+To activate after review (not performed automatically):
+
+1. Put the workflow on the default branch via your reviewed PR. Both scheduled
+   and manual workflow discovery require it there; pushing this feature branch
+   alone does **not** activate a daily deployment.
+2. In Settings → Secrets and variables → Actions, create secret
+   `GEMINI_API_KEY` **or** `API_KEY`; set variables
+   `GEMINI_FILE_SEARCH_STORE_NAME` to the current Store and optionally
+   `GEMINI_MODEL=gemini-3.5-flash-lite`. Never paste keys into workflow YAML.
+   The workflow uses its scoped `GITHUB_TOKEN` with `contents: write` solely
+   for release checkpoint persistence, and no checkout credentials persist.
+3. Publish the offline bootstrap once. Authenticate `gh` to this repo, then:
+
+   ```powershell
+   $env:GH_TOKEN = gh auth token
+   python -m scripts.publish_daily_state --repository phuchau26/cinder-lattice
+   Remove-Item Env:GH_TOKEN
+   ```
+
+   This explicitly creates the checkpoint release/initial asset, makes no Gemini
+   request and refuses to replace an existing bootstrap. Keep backups of local
+   state; do not initialize it again if remote persistence becomes unavailable.
+4. Set repository variable `DAILY_JOB_ENABLED=true` when ready to permit real
+   crawling/indexing. In Actions → **Daily Help Center sync** → Run workflow,
+   check `confirm_live_sync` to run manually. Leaving it false does not sync.
+5. Schedule is `0 1 * * *`: **08:00 Asia/Ho_Chi_Minh**, UTC+7. GitHub schedules
+   can be delayed and inactive public repositories can have schedules disabled;
+   this is best-effort daily execution, not an exact-time SLA.
+
+[Workflow source](https://github.com/phuchau26/cinder-lattice/blob/feat/daily-job/.github/workflows/daily-job.yml),
+[daily runs/logs/artifacts](https://github.com/phuchau26/cinder-lattice/actions/workflows/daily-job.yml),
+[all Actions runs](https://github.com/phuchau26/cinder-lattice/actions).
+The daily runs page may be unavailable until default-branch activation.
+Open a run → `daily-sync` for logs; the run summary has a
+`daily-job-report-<run_id>-<attempt>` artifact (14-day retention), uploaded even
+after normal job failure. Forced termination before report finalization can
+leave a partial report; critical remote checkpoints are independent of artifact
+upload. No daily live run/log link is claimed before activation.
+
+Standard hosted runners in public repos are free; private-repo compute and
+artifact storage have allowances. Verify account usage and keep reports small,
+retention 14 days, and paid spending disabled. Gemini Free Tier quotas are
+separate; full Help Center indexing may halt on quota and resume later. No
+unconditional promise of zero cost for every GitHub plan is made. See
+[Actions billing](https://docs.github.com/en/billing/concepts/product-billing/github-actions),
+[schedule/dispatch events](https://docs.github.com/en/actions/reference/workflows-and-actions/events-that-trigger-workflows),
+[Release assets](https://docs.github.com/en/rest/releases/assets), and
+[Gemini Documents API](https://ai.google.dev/api/file-search/documents).
+
+This is a public-cloud batch container approach. If the rubric instead requires
+a continuously deployed HTTP service, GitHub Actions does not supply that.
+A Cloud Run Job plus Cloud Scheduler and durable object storage is an alternative
+requiring separate account/quota/cost review; no paid resources were created.
+
+## Verification and limits
+
+```powershell
+python -m pytest
+python -m compileall -q main.py src scripts tests
+python tests/docker_smoke.py
+```
+
+Offline integration exercises real discovery/fetch, conversion, uploader and
+state against mocked HTTP/Gemini: added → skipped → updated → failure; operation
+recovery, ambiguous submission, cleanup retry, deletion verification, reversion,
+paginated discovery/dedup, durable remote restore/checksum and CLI API_KEY alias.
+Example simulated reports (not live OptiSigns sync counts):
+
+| Run | added | updated | skipped | failed | exit |
+|---|---:|---:|---:|---:|---:|
+| First | 1 | 0 | 0 | 0 | 0 |
+| Same content | 0 | 0 | 1 | 0 | 0 |
+| Changed content | 0 | 1 | 0 | 0 | 0 |
+| Upload failure | 0 | 0 | 0 | 1 | 1 |
+
+CI builds the actual Docker image and runs `tests/docker_smoke.py` inside it
+with `--network none`; it also checks help/missing-config exit codes and that
+injected `.env`/generated-data canaries were excluded from the image. Local
+Docker build could not run because the Docker Desktop Linux daemon was absent;
+the smoke script itself passed on local Python. Consult the current CI run for
+container build/run results. No live Zendesk/Gemini sync, document deletion,
+checkpoint release publication, Secret configuration or scheduled deployment
+was performed during this implementation. The 42 ingested articles and fixture
+are unchanged. A true live daily run and recovery under real cloud failure,
+Free Tier capacity for the complete Help Center, and AI Studio Playground
+compatibility remain unverified.

@@ -42,3 +42,28 @@ jobs:
 
       - name: Run offline unit tests
         run: python -m pytest
+
+  docker-smoke:
+    name: Docker build and offline pipeline
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: Build image with exclusion canaries
+        run: |
+          mkdir -p data/staging
+          echo 'not-a-real-secret' > .env
+          echo 'generated-canary' > data/staging/canary.json
+          docker build -t optibot-ci .
+      - name: Test entry point and offline integration
+        run: |
+          docker run --rm --network none optibot-ci python main.py --help
+          docker run --rm --network none -v "$PWD/tests/docker_smoke.py:/app/docker_smoke.py:ro" optibot-ci python docker_smoke.py
+          docker run --rm --network none optibot-ci python -c "from pathlib import Path; assert not Path('.env').exists(); assert not Path('data/staging').exists(); assert not Path('.git').exists()"
+          set +e
+          docker run --rm --network none optibot-ci
+          status=$?
+          set -e
+          test "$status" -eq 1
