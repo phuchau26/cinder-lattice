@@ -59,7 +59,7 @@ try {
     ),
   ).toBe(true);
   await page.setViewportSize({ width: 1440, height: 1000 });
-  await page.getByRole("button", { name: "New Chat" }).click();
+  await page.getByRole("button", { name: "New Conversation" }).click();
   const unrelated = await ask(
     "Give me a recipe for chocolate cake. This is unrelated to OptiSigns.",
   );

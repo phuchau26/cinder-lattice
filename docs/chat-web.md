@@ -24,7 +24,7 @@ For frontend development, leave FastAPI on port 8000 and run `npm --prefix front
 
 - The API calls the existing `ask_assistant()` and `load_catalog()` directly. The exact assignment system prompt, native File Search retrieval, citation identity validation, five-bullet/three-source bounds, and fail-closed refusal remain in `src/assistant/`; there is no second RAG implementation.
 - Source cards contain unique, validated HTTPS OptiSigns article URLs and catalog titles when available. Raw HTML and remote images are not rendered; Markdown links require HTTPS and citation links must match the Help Center article URL pattern. These checks do not guarantee semantic correctness or prevent all hallucinations.
-- Conversation display lives only in React memory. Each request is a **single-turn question**; displayed history is not sent to Gemini. New Chat clears the display, and refresh loses the conversation. Copy includes the original Article URL lines.
+- Conversation display lives only in React memory. Each request is a **single-turn question**; displayed history is not sent to Gemini. New Conversation starts an empty thread; earlier threads can be reopened from actual session history in the sidebar. Refresh loses all threads. Copy includes the original Article URL lines.
 - Loading prevents duplicate sends in the same UI; errors can be retried. The server uses a 60-second SDK timeout, with a 90-second browser deadline. Retrying a generation can consume quota, but cannot upload or delete documents.
 - This unauthenticated demo is intended for localhost. It has no persistent chat storage, public hosting, authentication, or multi-user abuse controls. API failures expose generic errors, not provider exception text. `/api/health` reports server health only, not retrieval readiness or document counts.
 
@@ -43,7 +43,7 @@ npm run test:e2e
 
 Python tests inject the existing assistant boundary and mock checkpoint downloads. UI unit and Playwright tests mock `/api/chat`; CI requires no Gemini key or production checkpoint. Existing network guards remain enabled (Windows asyncio's internal loopback wakeup pipe is allowed only in the HTTP adapter tests).
 
-**Live evidence, 18 December 2026:** the actual browser → FastAPI → Gemini flow answered “How do I add a YouTube video?” in five bullets with two validated source cards, including [How to Use YouTube with OptiSigns](https://support.optisigns.com/hc/en-us/articles/360051014713-How-to-Use-YouTube-with-OptiSigns). A chocolate-cake request returned the existing out-of-scope refusal with no sources. Desktop and mobile layout checks passed. These two real calls did not create a Store, upload documents, or write production checkpoints.
+**Live evidence, 18 December 2026:** the actual browser → FastAPI → Gemini flow answered “How do I add a YouTube video?” in five bullets with two validated source cards, including [How to Use YouTube with OptiSigns](https://support.optisigns.com/hc/en-us/articles/360051014713-How-to-Use-YouTube-with-OptiSigns). A chocolate-cake request returned the existing out-of-scope refusal with no sources. Desktop and mobile layout checks passed. The refreshed enterprise layout includes a collapsible session-history sidebar, timestamps, header copy action, and responsive source grid; status describes client request state, not Store availability. These two real calls did not create a Store, upload documents, or write production checkpoints.
 
 ![Actual web UI showing the YouTube answer and article citations](screenshots/youtube-answer-web.png)
 
