@@ -2,7 +2,7 @@
 
 Backend Python cho OptiSigns Fullstack Take-Home Test: crawl Help Center, làm sạch Markdown và kiểm chứng Gemini File Search riêng biệt.
 
-**Kiến trúc:** `src/scraper/` quản lý HTTP, discovery/fetching và Article model. `src/cleaner/converter.py` chuyển HTML; `batch.py` xử lý dataset theo manifest. `src/knowledge_base/` quản lý store, indexing và query/citations. `tests/unit/` chứa pytest tests; assistant và `main.py` vẫn là skeleton.
+**Kiến trúc:** `src/scraper/` quản lý HTTP, discovery/fetching và Article model. `src/cleaner/` chuyển HTML và xử lý manifest. `src/knowledge_base/` quản lý store, indexing và query/citations. `src/assistant/` giữ prompt nguyên văn và kiểm tra nguồn/định dạng; [hướng dẫn Assistant và screenshot](docs/assistant-configuration.md). `main.py` vẫn là skeleton.
 
 **Cấu hình và chạy** — Python 3.12, terminal tại gốc repository:
 
@@ -26,7 +26,7 @@ python -m scripts.clean_articles --input-dir data/staging/help_center/20261217T1
 
 **Cleaner:** dùng BeautifulSoup4 và markdownify; giữ metadata, H1–H6, relative links, lists, code và tables. Bỏ script/style/navigation/ads/footer; hộp một cột có block content chuyển thành đoạn có cấu trúc, video thành link. Output `data/processed/articles/{id}-{slug}.md`, có manifest mỗi run trong `manifests/`. Rerun tái sử dụng file giống hệt; file khác nội dung được giữ và báo conflict. Không xóa raw/output cũ; processed data được ignore. Dataset local phải có `manifest.json` và `articles/{id}.json`.
 
-**File Search:** fixture có create/reuse store; [batch ingestion](docs/knowledge-base-ingestion.md) chỉ dùng Store đã cấu hình, đọc manifest Markdown → SHA-256 dedup → resumable indexing → ACTIVE → query/citations. Có checkpoint và ánh xạ citation về Article URL; không crawl/clean lại. Corpus chưa có bài hướng dẫn thêm YouTube video.
+**File Search:** fixture có create/reuse store; [batch ingestion](docs/knowledge-base-ingestion.md) chỉ dùng Store đã cấu hình, đọc manifest Markdown → SHA-256 dedup → resumable indexing → ACTIVE → query/citations. Corpus local đã bổ sung 12 bài, tổng 42 bài thật + 1 fixture, gồm hướng dẫn YouTube. Assistant chỉ đọc Store, ánh xạ native citation qua ingestion report về Article URL; thiếu nguồn thì từ chối, quá 5 bullet thì trả link. Đây không phải bảo đảm chống hallucination tuyệt đối.
 
 **Embedding/chunking:** Gemini quản lý `models/gemini-embedding-2`; tối đa 200 tokens/chunk, overlap 20. Không tự dựng vector database hoặc báo số chunk thực tế khi API không cung cấp.
 
