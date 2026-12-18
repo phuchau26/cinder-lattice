@@ -331,3 +331,17 @@ def test_pending_catalog_withholds_both_versions(case):
     case.run()
     catalog=json.loads((case.state.directory/'assistant-catalog.json').read_text())
     assert catalog['files']==[]
+
+
+@pytest.mark.parametrize('code', [403, 429])
+def test_exhausted_help_center_access_or_rate_limit_halts_batch(case, monkeypatch, code):
+    from src.scraper import HelpCenterHTTPError, RateLimitError
+    case.rows.append(article(2))
+    failure = RateLimitError('retry budget exhausted') if code == 429 else HelpCenterHTTPError(code)
+    fetch = MagicMock(side_effect=failure)
+    monkeypatch.setattr(pipeline, 'fetch_article', fetch)
+    report = case.run()
+    assert report['total_discovered'] == 2 and report['failed'] == 1
+    assert report['articles'][0]['error_code'] == code and report['halt_reason']
+    assert fetch.call_count == 1 and not report['success']
+    case.client.file_search_stores.upload_to_file_search_store.assert_not_called()

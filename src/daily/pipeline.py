@@ -15,11 +15,17 @@ from src.knowledge_base.ingestion import save_report
 from src.knowledge_base.uploader import upload_markdown
 from src.scraper.discovery import discover_articles
 from src.scraper.fetcher import fetch_article
+from src.scraper import RateLimitError
 
 from .state import content_hash, valid_document
 from .remote import CheckpointError
 
 LOGGER = logging.getLogger(__name__)
+
+
+def error_code(error):
+    code = 429 if isinstance(error, RateLimitError) else getattr(error, 'code', getattr(error, 'status_code', None))
+    return code if isinstance(code, int) else None
 
 
 def retry_read(call, *, sleep=time.sleep):
@@ -152,7 +158,7 @@ def run_job(http, client, state, report_dir, *, page_size=100, max_pages=1000, t
             except Exception as error:
                 # Never persist raw exception text/payloads or credentials.
                 row.update(status='failed', error_type=type(error).__name__,
-                           error_code=getattr(error, 'code', None) if isinstance(getattr(error, 'code', None), int) else None,
+                           error_code=error_code(error),
                            error='Synchronization unconfirmed; checkpoint retained. Inspect pending state before retry.')
                 row['phase'] = item.get('pending', {}).get('phase', 'fetch/clean/checkpoint')
                 record(row)
@@ -166,7 +172,8 @@ def run_job(http, client, state, report_dir, *, page_size=100, max_pages=1000, t
                 record(row)
         report['success'] = report['failed'] == 0 and not any(v.get('pending') for v in state.data['articles'].values())
     except Exception as error:
-        report['fatal_error'] = {'type': type(error).__name__, 'message': 'Discovery, Store, or persistence failed; no reset performed'}
+        report['fatal_error'] = {'type': type(error).__name__, 'error_code': error_code(error),
+                                 'message': 'Discovery, Store, or persistence failed; no reset performed'}
     finally:
         report['finished_at'] = datetime.now(timezone.utc).isoformat()
         report['duration_seconds'] = round(time.monotonic() - started, 3)
