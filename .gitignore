@@ -23,3 +23,10 @@ data/processed/
 data/knowledge_base/
 data/daily/
 data/daily-reports/
+data/web/
+node_modules/
+frontend/dist/
+frontend/test-results/
+frontend/playwright-report/
+frontend/coverage/
+*.tsbuildinfo
