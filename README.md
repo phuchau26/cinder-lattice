@@ -1,45 +1,31 @@
-# OptiBot Mini-Clone
+# OptiBot Mini-Clone — cinder-lattice
 
-Backend Python cho OptiSigns Fullstack Take-Home Test: crawl Help Center, làm sạch Markdown và kiểm chứng Gemini File Search riêng biệt.
+Backend Python cho OptiSigns Fullstack Take-Home Test: Help Center → HTML/Markdown → Gemini File Search → OptiBot Assistant.
 
-**Kiến trúc:** `src/scraper/` quản lý HTTP, discovery/fetching và Article model. `src/cleaner/converter.py` chuyển HTML; `batch.py` xử lý dataset theo manifest. `src/knowledge_base/` quản lý store, indexing và query/citations. `tests/unit/` chứa pytest tests; assistant và `main.py` vẫn là skeleton.
+**Trạng thái:** đã nạp **42 bài OptiSigns thật + 1 fixture test**, indexing ACTIVE; upload có SHA-256 dedup và checkpoint. Assistant dùng system prompt nguyên văn của đề, tối đa 5 bullet và 3 dòng Article URL không trùng; thiếu nguồn thì từ chối, vượt định dạng thì trả link tài liệu. Citation hợp lệ không bảo đảm mọi claim đúng hoặc chống hallucination tuyệt đối.
 
-**Cấu hình và chạy** — Python 3.12, terminal tại gốc repository:
+**Kiến trúc:** `src/scraper/` fetch public Zendesk; `src/cleaner/` chuyển HTML bằng BeautifulSoup4/markdownify; `src/knowledge_base/` quản lý Store, upload/indexing/query; `src/assistant/` cấu hình và kiểm tra reply. Gemini quản lý embedding `models/gemini-embedding-2`, chunking 200 tokens/overlap 20; không tự dựng vector database. `main.py` vẫn là skeleton.
+
+**Cấu hình** — Python 3.12, tại gốc repository:
 
 ```powershell
 python -m pip install -r requirements.txt
-# Chỉ sao chép khi chưa có .env; giữ nguyên file hiện tại nếu đã có:
 if (-not (Test-Path .env)) { Copy-Item .env.sample .env }
+python -m scripts.ask_assistant --show-prompt  # Offline
 ```
 
-Gemini: điền `GEMINI_API_KEY`, đặt `GEMINI_MODEL=gemini-3.5-flash-lite`; để trống `GEMINI_FILE_SEARCH_STORE_NAME` lần đầu. Terminal environment được ưu tiên hơn `.env`; không commit secrets. Crawler không cần credentials; Cleaner chỉ đọc local, không gọi Zendesk/Gemini.
+Trong `.env`, cấu hình `GEMINI_API_KEY`, `GEMINI_MODEL=gemini-3.5-flash-lite` và `GEMINI_FILE_SEARCH_STORE_NAME` của Store hiện có; không để trống Store khi chạy Assistant. Environment của terminal ưu tiên hơn `.env`. Giữ secrets ngoài Git; không bật Billing.
 
-```powershell
-python main.py                                      # Chỉ thông báo skeleton
-python scripts/test_gemini_connection.py             # API thật, kiểm tra kết nối
-python -m scripts.test_file_search --timeout 180     # API thật, kiểm tra retrieval
-python -m scripts.crawl_help_center --limit 3 --page-size 1  # Public Zendesk API
-python -m scripts.clean_articles --input-dir data/staging/help_center/20261217T155820Z-915e967f
-```
+**Chạy Assistant:** làm theo [lệnh chạy đầy đủ](docs/assistant-configuration.md#chạy-và-tự-chụp-screenshot), dùng hai ingestion report của bộ 30 + 12 bài qua `--catalog`, rồi truyền `--question`. `--json` cung cấp native citations để kiểm tra provenance. Câu hỏi gọi Gemini thật; catalog và dataset là artifact local được ignore, không có sẵn khi clone repo. [Quy trình ingestion](docs/knowledge-base-ingestion.md).
 
-**Crawler:** public [Zendesk API](https://developer.zendesk.com/api-reference/help_center/help-center-api/articles/) tại `support.optisigns.com`, `/api/v2/help_center/en-us/articles.json` và `/articles/{id}.json`. Có pagination, dedup, retry/429 và xử lý bài mất. Đã fetch 30 bài; CLI tối đa 30. Raw JSON/manifest lưu tại `data/staging/help_center/`, được ignore; chưa dùng HTML fallback.
+**Bằng chứng:** [screenshot YouTube](docs/screenshots/youtube-answer-cli.png) hiển thị câu hỏi, 5 bullet và URL [bài nguồn](https://support.optisigns.com/hc/en-us/articles/360051014713-How-to-Use-YouTube-with-OptiSigns). Đây là **Python CLI dùng Gemini File Search API, không phải AI Studio Playground**. Câu hỏi ngoài phạm vi (chocolate cake) đã được kiểm thử và bị từ chối.
 
-**Cleaner:** dùng BeautifulSoup4 và markdownify; giữ metadata, H1–H6, relative links, lists, code và tables. Bỏ script/style/navigation/ads/footer; hộp một cột có block content chuyển thành đoạn có cấu trúc, video thành link. Output `data/processed/articles/{id}-{slug}.md`, có manifest mỗi run trong `manifests/`. Rerun tái sử dụng file giống hệt; file khác nội dung được giữ và báo conflict. Không xóa raw/output cũ; processed data được ignore. Dataset local phải có `manifest.json` và `articles/{id}.json`.
-
-**File Search:** create/reuse store → upload chống trùng SHA-256 → poll indexing → ACTIVE → Interactions + File Search → answer/citations. Fixture giả lập đã PASS; chưa nối crawler/Cleaner với Gemini upload.
-
-**Embedding/chunking:** Gemini quản lý `models/gemini-embedding-2`; tối đa 200 tokens/chunk, overlap 20. Không tự dựng vector database hoặc báo số chunk thực tế khi API không cung cấp.
-
-**Kiểm thử offline và CI** — không cần API key, không gọi mạng hoặc đọc `.env` thật:
+**Kiểm thử offline / CI:** mock HTTP/Gemini, chặn mạng; CI chạy Python 3.12, không cần secrets.
 
 ```powershell
 python -m pip install -r requirements-dev.txt
-python -m compileall -q main.py src scripts tests
 python -m pytest
+python -m compileall -q main.py src scripts tests
 ```
 
-Unit tests mock HTTP/Gemini và chặn mạng. GitHub Actions chạy compileall/pytest trên Python 3.12 khi push branch hoặc cập nhật PR vào `main`; không chạy live crawler/integration hoặc dùng Gemini secrets. Không tự bật Billing.
-
-**Giới hạn:** chỉ crawl public `en-us`. Cleaner giữ named anchors để fragment links hoạt động; không tải media và chưa kiểm chứng tables có merged cells. Không tự thay thế Markdown đã sửa. Chưa có frontend/daily job; Docker chỉ chạy skeleton. File Search state/lock được ignore; lock chỉ bảo vệ một workspace.
-
-Tài liệu: [Gemini File Search](https://ai.google.dev/gemini-api/docs/file-search).
+**Chưa hoàn thiện:** chưa xác nhận Playground dùng được Store hiện có hoặc có screenshot RAG trong Playground; Daily Job và deployment chưa hoàn thiện, Docker hiện chỉ chạy skeleton. Chưa có frontend/multi-turn. Chỉ crawl public `en-us`; Cleaner chưa kiểm chứng merged cells và còn một ảnh không alt bị bỏ trong bài Upload/Manage Assets. Xem [giới hạn và cách kiểm tra AI Studio](docs/assistant-configuration.md#google-ai-studio-điều-đã-xác-minh-và-điều-chưa-xác-minh). Screenshot CLI không được coi là đã đáp ứng yêu cầu AI Studio nếu reviewer chưa chấp nhận.

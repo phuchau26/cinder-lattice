@@ -20,12 +20,15 @@ class QueryResult:
     citations: list[Citation]
 
 
-def query_store(client: genai.Client, store_name: str, question: str) -> QueryResult:
+def query_store(client: genai.Client, store_name: str, question: str, *,
+                system_instruction: str | None = None) -> QueryResult:
     model = os.getenv("GEMINI_MODEL", "").strip() or "gemini-3.5-flash-lite"
+    options = {"system_instruction": system_instruction} if system_instruction is not None else {}
     interaction = client.interactions.create(
         model=model,
         input=question,
         tools=[{"type": "file_search", "file_search_store_names": [store_name]}],
+        **options,
     )
     answer = interaction.output_text or ""
     citations = []

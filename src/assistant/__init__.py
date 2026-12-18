@@ -1,1 +1,1 @@
-"""Future assistant system prompt, configuration, and query logic."""
+"""OptiBot configuration and source-validated replies over the existing Store."""
