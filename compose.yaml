@@ -1,0 +1,89 @@
+x-logging: &logging
+  driver: json-file
+  options:
+    max-size: "10m"
+    max-file: "3"
+services:
+  web:
+    image: optibot-web:local
+    build:
+      context: .
+      dockerfile: Dockerfile.web
+    environment:
+      GEMINI_API_KEY: ${GEMINI_API_KEY:-}
+      API_KEY: ${API_KEY:-}
+      GEMINI_MODEL: ${GEMINI_MODEL:-gemini-3.5-flash-lite}
+      GEMINI_FILE_SEARCH_STORE_NAME: ${GEMINI_FILE_SEARCH_STORE_NAME:-}
+      OPTIBOT_CHAT_CATALOGS: /app/data/web/assistant-catalog.json
+    volumes:
+      - type: bind
+        source: ${CHAT_CATALOG_DIR:-./data/web}
+        target: /app/data/web
+        read_only: true
+        bind:
+          create_host_path: false
+    expose: ["8000"]
+    init: true
+    restart: unless-stopped
+    stop_grace_period: 90s
+    read_only: true
+    tmpfs: ["/tmp:size=32m,mode=1777"]
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    mem_limit: 512m
+    cpus: 0.75
+    pids_limit: 96
+    logging: *logging
+  caddy:
+    image: caddy:2.11.2-alpine
+    environment:
+      SITE_ADDRESS: ${SITE_ADDRESS:-http://:80}
+    ports:
+      - "${HOST_BIND:-127.0.0.1}:${HTTP_PORT:-8080}:80"
+      - "${HOST_BIND:-127.0.0.1}:${HTTPS_PORT:-8443}:443"
+    volumes:
+      - ./deploy/Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+    depends_on:
+      web:
+        condition: service_healthy
+    restart: unless-stopped
+    stop_grace_period: 90s
+    cap_drop: [ALL]
+    cap_add: [NET_BIND_SERVICE]
+    security_opt: ["no-new-privileges:true"]
+    mem_limit: 128m
+    cpus: 0.25
+    pids_limit: 64
+    logging: *logging
+  daily:
+    image: optibot-daily:local
+    build: .
+    profiles: [daily]
+    user: "${DAILY_UID:-1000}:${DAILY_GID:-1000}"
+    environment:
+      GEMINI_API_KEY: ${GEMINI_API_KEY:-}
+      API_KEY: ${API_KEY:-}
+      GEMINI_MODEL: ${GEMINI_MODEL:-gemini-3.5-flash-lite}
+      GEMINI_FILE_SEARCH_STORE_NAME: ${GEMINI_FILE_SEARCH_STORE_NAME:-}
+      DAILY_STATE_BACKEND: github-release
+      GITHUB_REPOSITORY: phuchau26/cinder-lattice
+      GITHUB_TOKEN: ${GITHUB_TOKEN:-}
+    volumes:
+      - ${DAILY_DATA_DIR:-./data/vm}:/app/data
+    init: true
+    restart: "no"
+    stop_grace_period: 150s
+    read_only: true
+    tmpfs: ["/tmp:size=32m,mode=1777"]
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    mem_limit: 512m
+    cpus: 0.5
+    pids_limit: 96
+    logging: *logging
+    command: ["python", "main.py", "--max-duration", "18000"]
+volumes:
+  caddy_data:
+  caddy_config:
