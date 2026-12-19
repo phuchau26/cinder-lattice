@@ -16,6 +16,10 @@ import {
   User,
   Wifi,
   Play,
+  Menu,
+  X,
+  MessageSquare,
+  ChevronRight,
 } from "lucide-react";
 import { articleLink, safeLink } from "./links";
 
@@ -26,6 +30,7 @@ type Message = {
   text: string;
   citations?: Citation[];
   retry?: string;
+  timestamp?: number;
 };
 const suggestions = [
   {
@@ -91,8 +96,20 @@ function AssistantMessage({
       </div>
       <div className="assistant-card">
         <div className="message-heading">
-          <span>OptiBot</span>
-          <span className="assistant-caption">Your support guide</span>
+          <div>
+            <strong>OptiBot</strong>
+            <span className="assistant-caption">Support Guide</span>
+          </div>
+          {!message.retry && (
+            <button
+              className="text-button"
+              onClick={copy}
+              aria-label="Copy response"
+            >
+              {copied ? <Check size={14} /> : <Copy size={14} />}{" "}
+              {copied ? "Copied" : copyFailed ? "Could not copy" : "Copy"}
+            </button>
+          )}
         </div>
         {message.retry ? (
           <div className="error-content" role="alert">
@@ -125,24 +142,28 @@ function AssistantMessage({
               <BookOpen size={13} />{" "}
               {citations.length === 1 ? "Source" : "Sources"}
             </div>
-            {citations.map((c) => (
-              <a
-                className="source-card"
-                key={c.url}
-                href={c.url}
-                target="_blank"
-                rel="noopener noreferrer"
-              >
-                <div className="source-icon">
-                  <FileText size={18} />
-                </div>
-                <div className="source-content">
-                  <strong>{c.title || "OptiSigns Help Center article"}</strong>
-                  <span>Article URL: {c.url}</span>
-                </div>
-                <ArrowUpRight size={16} className="source-arrow" />
-              </a>
-            ))}
+            <div className="source-grid">
+              {citations.map((c) => (
+                <a
+                  className="source-card"
+                  key={c.url}
+                  href={c.url}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                >
+                  <div className="source-icon">
+                    <FileText size={18} />
+                  </div>
+                  <div className="source-content">
+                    <strong>
+                      {c.title || "OptiSigns Help Center article"}
+                    </strong>
+                    <span>Article URL: {c.url}</span>
+                  </div>
+                  <ArrowUpRight size={16} className="source-arrow" />
+                </a>
+              ))}
+            </div>
           </section>
         )}
         <div className="message-actions">
@@ -151,20 +172,7 @@ function AssistantMessage({
               <RotateCcw size={14} />
               Try again
             </button>
-          ) : (
-            <button
-              className="text-button"
-              onClick={copy}
-              aria-label="Copy response"
-            >
-              {copied ? <Check size={14} /> : <Copy size={14} />}
-              {copied
-                ? "Copied"
-                : copyFailed
-                  ? "Could not copy"
-                  : "Copy response"}
-            </button>
-          )}
+          ) : null}
         </div>
       </div>
     </article>
@@ -173,8 +181,51 @@ function AssistantMessage({
 
 export default function App() {
   const [messages, setMessages] = useState<Message[]>([]);
+  const [conversationId, setConversationId] = useState<string>(() =>
+    crypto.randomUUID(),
+  );
+  const [history, setHistory] = useState<Record<string, Message[]>>({});
+  const [sidebarOpen, setSidebarOpen] = useState(false);
+  useEffect(() => {
+    if (messages.length)
+      setHistory((previous) => ({ ...previous, [conversationId]: messages }));
+  }, [messages, conversationId]);
+  useEffect(() => {
+    const close = (event: KeyboardEvent) => {
+      if (event.key === "Escape") setSidebarOpen(false);
+    };
+    window.addEventListener("keydown", close);
+    return () => window.removeEventListener("keydown", close);
+  }, []);
   const [draft, setDraft] = useState("");
   const [loading, setLoading] = useState(false);
+  const sidebar = useRef<HTMLElement>(null);
+  useEffect(() => {
+    if (!sidebarOpen) return;
+    const panel = sidebar.current;
+    panel?.querySelector<HTMLButtonElement>("button")?.focus();
+    const trap = (event: KeyboardEvent) => {
+      if (event.key !== "Tab") return;
+      const buttons = Array.from(
+        panel?.querySelectorAll<HTMLButtonElement>("button:not(:disabled)") ||
+          [],
+      ).filter((button) => button.offsetParent !== null);
+      const first = buttons[0],
+        last = buttons.at(-1);
+      if (event.shiftKey && document.activeElement === first) {
+        event.preventDefault();
+        last?.focus();
+      } else if (!event.shiftKey && document.activeElement === last) {
+        event.preventDefault();
+        first?.focus();
+      }
+    };
+    document.addEventListener("keydown", trap);
+    return () => {
+      document.removeEventListener("keydown", trap);
+      document.querySelector<HTMLButtonElement>(".menu-toggle")?.focus();
+    };
+  }, [sidebarOpen]);
   const busy = useRef(false);
   const end = useRef<HTMLDivElement>(null);
   const input = useRef<HTMLTextAreaElement>(null);
@@ -204,7 +255,15 @@ export default function App() {
     setMessages((previous) =>
       retryId
         ? previous.filter((m) => m.id !== retryId)
-        : [...previous, { id: crypto.randomUUID(), role: "user", text }],
+        : [
+            ...previous,
+            {
+              id: crypto.randomUUID(),
+              role: "user",
+              text,
+              timestamp: Date.now(),
+            },
+          ],
     );
     const controller = new AbortController();
     active.current = controller;
@@ -255,6 +314,7 @@ export default function App() {
         {
           id: crypto.randomUUID(),
           role: "assistant",
+          timestamp: Date.now(),
           text: data.answer,
           citations,
         },
@@ -270,6 +330,7 @@ export default function App() {
         {
           id: crypto.randomUUID(),
           role: "assistant",
+          timestamp: Date.now(),
           text: message,
           retry: text,
         },
@@ -285,172 +346,292 @@ export default function App() {
 
   function newChat() {
     if (!busy.current) {
+      setConversationId(crypto.randomUUID());
       setMessages([]);
+      setSidebarOpen(false);
       setDraft("");
       input.current?.focus();
     }
   }
   return (
     <div className="app">
-      <header className="header">
-        <div className="header-inner">
-          <div className="brand">
-            <div className="brand-icon">
-              <Bot size={25} strokeWidth={1.8} />
-            </div>
-            <div>
-              <h1>OptiBot</h1>
-              <p>AI-powered OptiSigns Support Assistant</p>
-            </div>
+      {sidebarOpen && (
+        <button
+          className="sidebar-backdrop"
+          aria-label="Close navigation"
+          onClick={() => setSidebarOpen(false)}
+        />
+      )}
+      <aside
+        ref={sidebar}
+        className={`sidebar ${sidebarOpen ? "is-open" : ""}`}
+        aria-label="Conversation navigation"
+      >
+        <div className="sidebar-brand">
+          <div className="brand-icon">
+            <Bot size={23} />
           </div>
-          <button className="new-chat" onClick={newChat} disabled={loading}>
-            <Plus size={16} />
-            <span>New Chat</span>
+          <div>
+            <h1>OptiBot</h1>
+            <span>HELP CENTER</span>
+          </div>
+          <button
+            className="mobile-close icon-button"
+            aria-label="Close sidebar"
+            onClick={() => setSidebarOpen(false)}
+          >
+            <X size={18} />
           </button>
         </div>
-      </header>
-      <main className="conversation" aria-label="Chat conversation">
-        {messages.length === 0 ? (
-          <div className="welcome">
-            <div className="welcome-icon">
-              <Bot size={34} strokeWidth={1.6} />
-            </div>
-            <div className="eyebrow">A LITTLE HELP GOES A LONG WAY</div>
-            <h2>
-              Hi, I’m OptiBot.
-              <br />
-              <span>How can I help?</span>
-            </h2>
-            <p className="welcome-description">
-              Ask me about OptiSigns. I’ll look for answers in the
-              <br className="desktop-break" /> uploaded Help Center
-              documentation, with sources you can check.
-            </p>
-            <div className="suggestions">
-              {suggestions.map(
-                ({ icon: Icon, title, question, description }) => (
-                  <button
-                    key={title}
-                    className="suggestion"
-                    onClick={() => send(question)}
-                    disabled={loading}
-                    aria-label={question}
-                  >
-                    <div className="suggestion-icon">
-                      <Icon size={19} strokeWidth={1.7} />
-                    </div>
-                    <div>
-                      <strong>{title}</strong>
-                      <span>{description}</span>
-                    </div>
-                    <ArrowUpRight size={16} className="suggestion-arrow" />
-                  </button>
-                ),
-              )}
-            </div>
-            <div className="welcome-note">
-              <BookOpen size={13} /> Start with a question, leave with a source.
-            </div>
+        <button
+          className="new-chat"
+          onClick={newChat}
+          disabled={loading}
+          aria-label="New Conversation"
+        >
+          <Plus size={16} /> New Conversation
+        </button>
+        <div className="active-nav">
+          <Bot size={17} /> AI Assistant
+        </div>
+        <div className="history-label">RECENT CONVERSATIONS</div>
+        <nav className="history" aria-label="Recent conversations">
+          {Object.keys(history).length === 0 && (
+            <p>Your conversations will appear here.</p>
+          )}
+          {Object.entries(history)
+            .reverse()
+            .map(([id, entries]) => (
+              <button
+                key={id}
+                disabled={loading}
+                aria-current={id === conversationId ? "page" : undefined}
+                onClick={() => {
+                  setConversationId(id);
+                  setMessages(entries);
+                  setDraft("");
+                  setSidebarOpen(false);
+                }}
+              >
+                <MessageSquare size={15} />
+                <span>{entries.find((m) => m.role === "user")?.text}</span>
+              </button>
+            ))}
+        </nav>
+        <div className="profile">
+          <div className="avatar user-avatar">
+            <User size={18} />
           </div>
-        ) : (
-          <div className="thread">
-            <div className="thread-context">
-              <BookOpen size={13} /> OPTISIGNS HELP CENTER
-            </div>
-            <div role="log" aria-live="polite" aria-busy={loading}>
-              {messages.map((message) =>
-                message.role === "user" ? (
-                  <article
-                    className="user-message"
-                    key={message.id}
-                    aria-label="Your message"
-                  >
-                    <div className="user-bubble">{message.text}</div>
-                    <div className="avatar user-avatar">
-                      <User size={17} />
-                    </div>
-                  </article>
-                ) : (
-                  <AssistantMessage
-                    key={message.id}
-                    message={message}
-                    onRetry={(m) => send(m.retry!, m.id)}
-                  />
-                ),
-              )}
-              {loading && (
-                <article
-                  className="assistant-message loading-message"
-                  role="status"
-                  aria-label="OptiBot is responding"
-                >
-                  <div className="avatar bot-avatar">
-                    <Bot size={20} />
-                  </div>
-                  <div className="loading-card">
-                    <div className="typing-dots">
-                      <i />
-                      <i />
-                      <i />
-                    </div>
-                    <span>Looking through the docs…</span>
-                  </div>
-                </article>
-              )}
-            </div>
-            <div ref={end} className="scroll-target" />
-          </div>
-        )}
-      </main>
-      <footer className="composer-area">
-        <div className="composer-wrap">
-          <form
-            className="composer"
-            onSubmit={(event) => {
-              event.preventDefault();
-              void send(draft);
-            }}
-          >
-            <textarea
-              ref={input}
-              aria-label="Message OptiBot"
-              placeholder="Ask anything about OptiSigns…"
-              value={draft}
-              rows={1}
-              maxLength={4000}
-              onChange={(e) => setDraft(e.target.value)}
-              onKeyDown={(e) => {
-                if (
-                  e.key === "Enter" &&
-                  !e.shiftKey &&
-                  !e.nativeEvent.isComposing
-                ) {
-                  e.preventDefault();
-                  void send(draft);
-                }
-              }}
-            />
-            <button
-              className="send-button"
-              type="submit"
-              aria-label="Send message"
-              disabled={!draft.trim() || loading}
-            >
-              <ArrowUp size={20} />
-            </button>
-          </form>
-          <div className="composer-help">
-            <span>Answers may be imperfect. Check the linked articles.</span>
-            <span className="keyboard-hint">
-              <kbd>↵</kbd> Send <span>·</span> Shift + Enter for a new line
-            </span>
-          </div>
-          <div className="powered">
-            <span className="gemini-spark">✦</span> Powered by Gemini File
-            Search
+          <div>
+            <strong>Support User</strong>
+            <span>Local demo session</span>
           </div>
         </div>
-      </footer>
+      </aside>
+      <div className="workspace">
+        <header className="header">
+          <div className="header-inner">
+            <div className="breadcrumb">
+              <button
+                className="menu-toggle icon-button"
+                aria-label="Open sidebar"
+                aria-expanded={sidebarOpen}
+                onClick={() => setSidebarOpen(true)}
+              >
+                <Menu size={20} />
+              </button>
+              <span>Help Center</span>
+              <ChevronRight size={14} />
+              <strong>AI Assistant</strong>
+            </div>
+            <div className="header-right">
+              <span className={`app-status ${loading ? "busy" : ""}`}>
+                <i />
+                {loading
+                  ? "Responding"
+                  : messages.at(-1)?.retry
+                    ? "Request failed"
+                    : "Ready for a question"}
+              </span>
+              <div className="avatar user-avatar">
+                <User size={17} />
+              </div>
+            </div>
+          </div>
+        </header>
+        <main className="conversation" aria-label="Chat conversation">
+          {messages.length === 0 ? (
+            <div className="welcome">
+              <div className="welcome-icon">
+                <Bot size={34} strokeWidth={1.6} />
+              </div>
+              <div className="eyebrow">A LITTLE HELP GOES A LONG WAY</div>
+              <h2>
+                Hi, I’m OptiBot.
+                <br />
+                <span>How can I help?</span>
+              </h2>
+              <p className="welcome-description">
+                Ask me about OptiSigns. I’ll look for answers in the
+                <br className="desktop-break" /> uploaded Help Center
+                documentation, with sources you can check.
+              </p>
+              <div className="suggestions">
+                {suggestions.map(
+                  ({ icon: Icon, title, question, description }) => (
+                    <button
+                      key={title}
+                      className="suggestion"
+                      onClick={() => send(question)}
+                      disabled={loading}
+                      aria-label={question}
+                    >
+                      <div className="suggestion-icon">
+                        <Icon size={19} strokeWidth={1.7} />
+                      </div>
+                      <div>
+                        <strong>{title}</strong>
+                        <span>{description}</span>
+                      </div>
+                      <ArrowUpRight size={16} className="suggestion-arrow" />
+                    </button>
+                  ),
+                )}
+              </div>
+              <div className="welcome-note">
+                <BookOpen size={13} /> Start with a question, leave with a
+                source.
+              </div>
+            </div>
+          ) : (
+            <div className="thread">
+              <div className="thread-context">
+                <BookOpen size={13} /> OPTISIGNS HELP CENTER
+              </div>
+              <div role="log" aria-live="polite" aria-busy={loading}>
+                {messages.map((message) =>
+                  message.role === "user" ? (
+                    <article
+                      className="user-message"
+                      key={message.id}
+                      aria-label="Your message"
+                    >
+                      <div className="user-content">
+                        <div className="user-meta">
+                          You{" "}
+                          <time>
+                            {message.timestamp
+                              ? new Date(message.timestamp).toLocaleTimeString(
+                                  [],
+                                  { hour: "2-digit", minute: "2-digit" },
+                                )
+                              : ""}
+                          </time>
+                        </div>
+                        <div className="user-bubble">{message.text}</div>
+                      </div>
+                      <div className="avatar user-avatar">
+                        <User size={17} />
+                      </div>
+                    </article>
+                  ) : (
+                    <AssistantMessage
+                      key={message.id}
+                      message={message}
+                      onRetry={(m) => send(m.retry!, m.id)}
+                    />
+                  ),
+                )}
+                {loading && (
+                  <article
+                    className="assistant-message loading-message"
+                    role="status"
+                    aria-label="OptiBot is responding"
+                  >
+                    <div className="avatar bot-avatar">
+                      <Bot size={20} />
+                    </div>
+                    <div className="loading-card">
+                      <div className="typing-dots">
+                        <i />
+                        <i />
+                        <i />
+                      </div>
+                      <span>Looking through the docs…</span>
+                    </div>
+                  </article>
+                )}
+              </div>
+              <div ref={end} className="scroll-target" />
+            </div>
+          )}
+        </main>
+        <footer className="composer-area">
+          <div className="composer-wrap">
+            {messages.length > 0 && (
+              <div className="question-chips" aria-label="Suggested questions">
+                {suggestions
+                  .slice(0, 3)
+                  .map(({ title, question, icon: Icon }) => (
+                    <button
+                      key={title}
+                      disabled={loading}
+                      onClick={() => send(question)}
+                    >
+                      <Icon size={13} />
+                      {title}
+                    </button>
+                  ))}
+              </div>
+            )}
+            <form
+              className="composer"
+              onSubmit={(event) => {
+                event.preventDefault();
+                void send(draft);
+              }}
+            >
+              <textarea
+                ref={input}
+                aria-label="Message OptiBot"
+                placeholder="Ask anything about OptiSigns…"
+                value={draft}
+                rows={1}
+                maxLength={4000}
+                onChange={(e) => setDraft(e.target.value)}
+                onKeyDown={(e) => {
+                  if (
+                    e.key === "Enter" &&
+                    !e.shiftKey &&
+                    !e.nativeEvent.isComposing
+                  ) {
+                    e.preventDefault();
+                    void send(draft);
+                  }
+                }}
+              />
+              <button
+                className="send-button"
+                type="submit"
+                aria-label="Send message"
+                disabled={!draft.trim() || loading}
+              >
+                <ArrowUp size={20} />
+              </button>
+            </form>
+            <div className="composer-help">
+              <span>Answers may be imperfect. Check the linked articles.</span>
+              <span className="keyboard-hint">
+                <kbd>↵</kbd> Send <span>·</span> Shift + Enter for a new line
+              </span>
+            </div>
+            <div className="powered">
+              Answers are AI-generated based on OptiSigns documentation. Powered
+              by Gemini File Search.
+            </div>
+          </div>
+        </footer>
+      </div>
     </div>
   );
 }

@@ -7,6 +7,8 @@ from pathlib import Path
 from dotenv import load_dotenv
 from fastapi import FastAPI, HTTPException
 from fastapi.staticfiles import StaticFiles
+from fastapi.responses import JSONResponse
+from src.web.rate_limit import ChatRateLimit
 from google import genai
 from pydantic import BaseModel, ConfigDict, Field
 from google.genai import types
@@ -56,9 +58,20 @@ def create_app(answerer=None, *, static_dir=None):
     @asynccontextmanager
     async def lifespan(app):
         app.state.answerer = answerer or configured_answerer()
+        app.state.rate_limit = ChatRateLimit(int(os.getenv('CHAT_RATE_LIMIT', '10')),
+                                             int(os.getenv('CHAT_RATE_WINDOW_SECONDS', '60')))
         yield
 
     app = FastAPI(title='OptiBot demo', lifespan=lifespan)
+
+    @app.middleware('http')
+    async def throttle(request, call_next):
+        if request.method == 'POST' and request.url.path.rstrip('/') == '/api/chat':
+            wait = app.state.rate_limit.retry_after()
+            if wait:
+                return JSONResponse({'detail': 'Too many chat requests. Please try again later.'},
+                                    status_code=429, headers={'Retry-After': str(wait)})
+        return await call_next(request)
 
     @app.get('/api/health')
     def health():

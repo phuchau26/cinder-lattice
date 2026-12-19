@@ -1,6 +1,7 @@
 """Offline prompt, source identity, formatting, and CLI checks."""
 
 import json
+import re
 from pathlib import Path
 from types import SimpleNamespace as Obj
 from unittest.mock import MagicMock
@@ -77,12 +78,10 @@ def test_deduplicates_sources_and_caps_at_three(monkeypatch):
 
 
 @pytest.mark.parametrize('answer', [
-    '\n'.join('- Step' for _ in range(6)),
     'Article URL: https://evil.example/doc',
     'Article URL: ' + URL + '\nArticle URL: ' + URL,
     'Article URL: [link](' + URL + ')',
     'Some text Article URL: ' + URL,
-    '\n'.join(f'{i}. Step' for i in range(1, 7)),
 ])
 def test_invalid_model_format_uses_link_fallback(monkeypatch, answer):
     mock_query(monkeypatch, answer)
@@ -97,6 +96,43 @@ def test_valid_model_source_line_not_duplicated(monkeypatch):
     reply = ask_assistant(None, {'store_name': STORE, 'files': [record()]}, 'Help')
     assert reply.answer.count('Article URL:') == 1
     assert not reply.model_issues
+
+
+@pytest.mark.parametrize('marker', ['*', '-', 'numbered'])
+def test_overflow_flat_steps_preserve_every_instruction(monkeypatch, marker):
+    steps = [f'{i}.' if marker == 'numbered' else marker for i in range(1, 8)]
+    raw = 'Instructions:\n\n' + '\n'.join(f'{mark} Action {i}.' for i, mark in enumerate(steps, 1))
+    mock_query(monkeypatch, raw)
+    reply = ask_assistant(None, {'store_name': STORE, 'files': [record()]}, 'Help')
+    assert reply.raw_answer == raw
+    assert not reply.model_issues
+    assert len(re.findall(r'^- ', reply.answer, re.M)) == 5
+    for i in range(1, 8):
+        assert f'Action {i}.' in reply.answer
+    assert reply.article_urls == [URL]
+
+
+def test_compaction_does_not_rewrite_code_or_nested_lists():
+    from src.assistant.service import compact_flat_steps
+    for raw in ['- Top\n  - Nested\n' * 6, '```\n' + '- Code\n' * 6 + '```']:
+        assert compact_flat_steps(raw) == raw
+
+
+def test_verified_markdown_source_label_preserves_instructions(monkeypatch):
+    raw = '- Do the documented action.\n\nDetails: [Article URL: ' + URL + '](' + URL + ')'
+    mock_query(monkeypatch, raw)
+    reply = ask_assistant(None, {'store_name': STORE, 'files': [record()]}, 'Help')
+    assert '- Do the documented action.' in reply.answer
+    assert not reply.model_issues
+    assert reply.answer.count('Article URL:') == 1
+    assert reply.raw_answer == raw
+
+
+def test_mismatched_markdown_source_label_still_fails_closed(monkeypatch):
+    mock_query(monkeypatch, '- Action.\n[Article URL: ' + URL + '](https://evil.example/doc)')
+    reply = ask_assistant(None, {'store_name': STORE, 'files': [record()]}, 'Help')
+    assert reply.model_issues
+    assert 'evil.example' not in reply.answer
 
 
 def test_code_lines_not_counted_as_bullets():

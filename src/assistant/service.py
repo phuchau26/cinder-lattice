@@ -87,6 +87,24 @@ def format_issues(answer: str, allowed_urls: list[str]) -> list[str]:
     return issues
 
 
+def compact_flat_steps(answer: str) -> str:
+    """Combine overflow flat steps without truncating or generating instructions.
+
+    Leave code/nested lists alone: changing their structure could change meaning.
+    """
+    if re.search(r'```|~~~|^ +(?:[-*+•]|\d+[.)])\s+', answer, re.M):
+        return answer
+    matches = list(re.finditer(r'^(?:[-*+•]|\d+[.)])\s+([^\n]+)', answer, re.M))
+    if len(matches) <= 5:
+        return answer
+    # Only compact adjacent single-line items, not separate lists or paragraphs.
+    if any(answer[a.end():b.start()].strip() for a, b in zip(matches, matches[1:])):
+        return answer
+    combined = '\n'.join('- ' + m[1] for m in matches[:4])
+    combined += '\n- ' + ' '.join(m[1] for m in matches[4:])
+    return answer[:matches[0].start()] + combined + answer[matches[-1].end():]
+
+
 def ask_assistant(client, catalog: dict, question: str) -> AssistantReply:
     """Query once with the exact prompt; fail closed on missing/unknown sources."""
     if not isinstance(question, str) or not question.strip():
@@ -96,11 +114,19 @@ def ask_assistant(client, catalog: dict, question: str) -> AssistantReply:
     if not citations or any(c['article_url'] is None for c in citations):
         return AssistantReply(REFUSAL, [], citations, ['Missing or unresolved file citations'], result.answer)
     all_urls = list(dict.fromkeys(c['article_url'] for c in citations))
-    issues = format_issues(result.answer, all_urls)
+    # A verified Markdown source label is presentation, not an invalid citation.
+    # Keep unknown/mismatched targets intact so format validation still rejects them.
+    normalized = re.sub(
+        r'\[Article URL:\s*(https://[^\s\]]+)\]\((https://[^\s)]+)\)',
+        lambda m: '[Documentation](' + m[2] + ')' if m[1] == m[2] and m[2] in all_urls else m[0],
+        result.answer,
+    )
+    normalized = compact_flat_steps(normalized)
+    issues = format_issues(normalized, all_urls)
     urls = all_urls[:3]
     # Keep every native citation in diagnostics, but display at most three sources.
     # Link-only fallback avoids silently truncating a long procedure.
-    body = 'Please see the documentation for details.' if issues else URL_LINE.sub('', result.answer).strip()
+    body = 'Please see the documentation for details.' if issues else URL_LINE.sub('', normalized).strip()
     if not body:
         body = 'Please see the documentation for details.'
     answer = body + '\n\n' + '\n'.join('Article URL: ' + url for url in urls)

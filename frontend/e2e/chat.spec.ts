@@ -35,7 +35,7 @@ test("desktop keyboard send, loading guard, sources, copy and new chat", async (
     path: "test-results/desktop-preview.png",
     fullPage: true,
   });
-  await page.getByRole("button", { name: "New Chat" }).click();
+  await page.getByRole("button", { name: "New Conversation" }).click();
   await expect(
     page.getByRole("heading", { name: /Hi, I’m OptiBot/ }),
   ).toBeVisible();
@@ -61,6 +61,12 @@ test("mobile stays within viewport and retry preserves the question", async ({
     );
   });
   await page.goto("/");
+  await page.getByRole("button", { name: "Open sidebar" }).click();
+  await expect(page.getByText("Support User")).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(page.getByText("Support User")).not.toBeVisible();
+  await page.getByRole("button", { name: "Open sidebar" }).click();
+  await page.getByRole("button", { name: "Close sidebar" }).click();
   await page
     .getByRole("button", { name: "How do I add a YouTube video?" })
     .click();

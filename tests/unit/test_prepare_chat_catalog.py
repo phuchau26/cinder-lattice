@@ -68,3 +68,20 @@ def test_gh_json_does_not_request_mutation(monkeypatch):
     monkeypatch.setattr(prep.subprocess, 'check_output', call)
     assert prep.gh_json('repos/owner/repo') == {'id': 1}
     assert call.call_args.args[0] == ['gh', 'api', 'repos/owner/repo']
+
+
+def test_refresh_replaces_old_catalog_with_new_active_identity(monkeypatch, tmp_path):
+    output=tmp_path/'catalog.json'
+    setup_api(monkeypatch,checkpoint())
+    prep.prepare_catalog('owner/repo',output,STORE)
+    snapshot=checkpoint()
+    snapshot['sync']['articles']['123']['active']['document_name']=STORE+'/documents/newversion'
+    snapshot['sync']['articles']['123']['active']['sha256']='b'*64
+    setup_api(monkeypatch,snapshot)
+    prep.prepare_catalog('owner/repo',output,STORE)
+    catalog=json.loads(output.read_text())
+    assert catalog['files'][0]['document_name'].endswith('/newversion')
+    assert catalog['generated_at']
+    import os
+    if os.name != 'nt':
+        assert output.stat().st_mode & 0o777 == 0o644

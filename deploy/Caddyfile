@@ -1,0 +1,13 @@
+{$SITE_ADDRESS:http://:80} {
+	import /etc/caddy/auth.conf
+	encode gzip
+	request_body {
+		max_size 16KB
+	}
+	reverse_proxy web:8000
+	header {
+		X-Content-Type-Options nosniff
+		Referrer-Policy strict-origin-when-cross-origin
+		-Server
+	}
+}

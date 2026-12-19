@@ -1,4 +1,10 @@
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import {
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+  within,
+} from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import App from "./App";
@@ -49,7 +55,9 @@ describe("OptiBot chat", () => {
     fireEvent.keyDown(input, { key: "Enter" });
     fireEvent.submit(input.closest("form")!);
     expect(fetch).toHaveBeenCalledTimes(1);
-    expect(screen.getByRole("button", { name: "New Chat" })).toBeDisabled();
+    expect(
+      screen.getByRole("button", { name: "New Conversation" }),
+    ).toBeDisabled();
     finish(response());
     expect(
       await screen.findByRole("link", { name: /How to Use YouTube/ }),
@@ -61,7 +69,7 @@ describe("OptiBot chat", () => {
         body: JSON.stringify({ message: "How do I add a YouTube video?" }),
       }),
     ]);
-    await user.click(screen.getByRole("button", { name: "New Chat" }));
+    await user.click(screen.getByRole("button", { name: "New Conversation" }));
     expect(screen.queryByLabelText("OptiBot response")).not.toBeInTheDocument();
     expect(
       screen.getByRole("heading", { name: /Hi, I’m OptiBot/ }),
@@ -150,4 +158,27 @@ it("only accepts HTTPS OptiSigns Article citation URLs", () => {
     "https://evil.example/",
   ])
     expect(articleLink(invalid)).toBe(false);
+});
+
+it("restores actual session conversations without another API call", async () => {
+  const fetch = vi.fn().mockResolvedValue(response());
+  vi.stubGlobal("fetch", fetch);
+  const user = userEvent.setup();
+  render(<App />);
+  await user.click(
+    screen.getByRole("button", { name: "How do I add a YouTube video?" }),
+  );
+  await screen.findByRole("button", { name: "Copy response" });
+  await user.click(screen.getByRole("button", { name: "New Conversation" }));
+  expect(screen.queryByLabelText("Your message")).not.toBeInTheDocument();
+  await user.click(
+    within(
+      screen.getByRole("navigation", { name: "Recent conversations" }),
+    ).getByRole("button", { name: "How do I add a YouTube video?" }),
+  );
+  expect(screen.getByLabelText("Your message")).toBeVisible();
+  expect(
+    screen.getByRole("link", { name: /How to Use YouTube/ }),
+  ).toBeVisible();
+  expect(fetch).toHaveBeenCalledTimes(1);
 });

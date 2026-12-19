@@ -143,7 +143,7 @@ câu ngoài phạm vi hoặc prompt injection đều bị chặn.
 
 Milestone còn thiếu: chưa xác nhận Playground có thể dùng Store hiện tại, chưa
 có screenshot RAG trong Playground. [Daily Job](daily-job.md) đã có pipeline và
-Docker one-shot, nhưng chưa kích hoạt lịch cloud hoặc chạy live sync. Assistant
+Docker one-shot, và đã có scheduled run thành công ngày 19/12/2026; xem [final audit](final-submission-audit.md). Assistant
 có thể dùng catalog mới tại `data/daily/assistant-catalog.json` sau mỗi job, thay
 cho catalog ingestion cũ khi document đã được cập nhật. Screenshot CLI là bằng chứng API, không
 tự động thay thế yêu cầu screenshot AI Studio của đề.

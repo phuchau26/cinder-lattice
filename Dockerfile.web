@@ -1,0 +1,24 @@
+FROM node:24-bookworm-slim AS frontend
+WORKDIR /build
+COPY frontend/package*.json ./
+RUN npm ci
+COPY frontend/ ./
+RUN npm run build
+
+FROM python:3.12-slim AS wheels
+WORKDIR /build
+COPY requirements.txt requirements-web.txt ./
+RUN pip wheel --no-cache-dir --wheel-dir /wheels -r requirements-web.txt
+
+FROM python:3.12-slim AS runtime
+ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1 PYTHONUTF8=1
+WORKDIR /app
+RUN --mount=type=bind,from=wheels,source=/wheels,target=/wheels \
+    pip install --no-cache-dir /wheels/* \
+    && groupadd --gid 10001 optibot && useradd --uid 10001 --gid 10001 --no-create-home optibot
+COPY src/ ./src/
+COPY --from=frontend /build/dist ./frontend/dist
+USER 10001:10001
+EXPOSE 8000
+HEALTHCHECK --interval=30s --timeout=5s --start-period=20s --retries=3 CMD ["python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/api/health', timeout=3)"]
+CMD ["python", "-m", "uvicorn", "src.web.app:app", "--host", "0.0.0.0", "--port", "8000", "--workers", "1", "--limit-concurrency", "8", "--timeout-graceful-shutdown", "70", "--no-proxy-headers"]
