@@ -2,9 +2,11 @@
 
 ## Kết luận: NOT READY để public deploy ngay
 
-Container stack đã build và smoke test thành công trên Linux Engine của Docker Desktop ở Windows. Chưa tạo Azure resource, chưa chạy trên Ubuntu 24.04/VM 1 vCPU 2 GiB, chưa kiểm chứng DNS/TLS public hoặc tải Gemini thật. Web không có authentication/rate limiting theo thiết kế demo; cần giới hạn nguồn truy cập ở NSG trước khi mở endpoint có thể tiêu thụ API quota. Không migration Daily Job trong milestone này.
+Container stack đã build và smoke test thành công trên Linux Engine của Docker Desktop ở Windows. Chưa tạo Azure resource, chưa chạy trên Ubuntu 24.04/VM 1 vCPU 2 GiB, chưa kiểm chứng DNS/TLS public hoặc tải Gemini thật. Đã bổ sung limiter và Basic Auth tùy chọn; cần bật Basic Auth, HTTPS và giới hạn NSG trước public demo. Scan còn HIGH vulnerabilities, xem cập nhật bên dưới. Không migration Daily Job trong milestone này.
 
 Branch gốc: `feat/chat-web-interface` tại `989bc18`; branch audit: `chore/azure-vm-deployment-readiness`. Không sửa business logic, system prompt, Store hoặc GitHub Actions scheduler. Không xác nhận lại con số 399 bằng API trong audit này.
+
+**Cập nhật 19/12/2026:** [Checklist VM từng bước](azure-vm-checklist.md) · [Security scan](deployment-security-scan.md). Những số đo/image 2.11.2 bên dưới là snapshot audit ban đầu; Compose hiện pin Caddy 2.11.9.
 
 ## Checklist kiểm chứng
 
@@ -27,12 +29,12 @@ Branch gốc: `feat/chat-web-interface` tại `989bc18`; branch audit: `chore/az
 | Incremental/recovery | PASS (offline) | Existing Docker mock smoke: added/skipped/updated/cleanup/failure; pytest gồm resume/checkpoint. Không chạy live |
 | Checkpoint/staging bind | PASS cấu hình / NOT TESTED production | Toàn `/app/data` mount vào `data/vm`; không restore hoặc sửa checkpoint production |
 | Frontend regressions | PASS | Build, 7 Vitest, 2 Playwright desktop/mobile |
-| Python regressions | PASS | 370 pytest; compileall |
+| Python regressions | PASS | 378 pytest; compileall |
 | Resource limits | PASS cấu hình | Web 512MiB/0.75 CPU, Caddy 128MiB/0.25 CPU, Daily profile 512MiB/0.5 CPU |
 | Log rotation | PASS cấu hình / NOT TESTED rotation thực tế | json-file 10m × 3 mỗi service; không tạo 30MB log giả |
 | HTTPS public/certificate renewal | NOT TESTED | Cần domain/DNS/NSG; HTTP audit không cấp certificate |
 | Azure VM 1vCPU/2GiB/32GiB | NOT TESTED | Không provision; số đo local không đại diện tải thật trên VM |
-| Security vulnerability scan | NOT TESTED | Không có kết quả CVE/OS package scanner trong audit |
+| Security vulnerability scan | PASS thực thi / FAIL security gate | Trivy scan cả 3 images, còn HIGH; xem deployment-security-scan.md |
 | CI cho branch audit | NOT TESTED | Không đổi workflow; test container mới hiện chạy local |
 
 ## Phát hiện, nguyên nhân và sửa đổi
@@ -141,3 +143,13 @@ Nếu được duyệt chuyển scheduler: đối chiếu remote checkpoint mớ
 - [Docker Engine trên Ubuntu](https://docs.docker.com/engine/install/ubuntu/): cài đặt VM sau phê duyệt.
 
 READY cho local offline demonstration stack. **NOT READY để public deploy lên Azure** cho tới khi xác nhận NSG/access policy, DNS/TLS, VM smoke/resource tests và quy trình chuyển catalog. Daily migration là milestone riêng.
+
+## Bổ sung pre-deploy: limiter, auth và catalog
+
+- PASS: limiter global 10 POST/60s mặc định, configurable CHAT_RATE_LIMIT/CHAT_RATE_WINDOW_SECONDS, HTTP 429 + Retry-After; thread-safe, không dùng IP headers có thể spoof. Một process/worker; restart reset; không bảo đảm daily quota hoặc chống DDoS.
+- PASS: Basic Auth tùy chọn qua CADDY_AUTH_FILE; thiếu/sai credentials 401, đúng 200, tắt auth 200. Enabled với hash trống validate fail (exit 1). Fixture HTTP chỉ dùng password giả; public phải HTTPS.
+- PASS: read-only catalog GET từ checkpoint 900663648 có 399 ACTIVE identities theo state; không kiểm chứng lại document status bằng Gemini. Checksum/Store/URL validation và atomic replace giữ bản cũ khi lỗi. Có generated_at/provenance; chmod 644 cho UID 10001, mount directory read-only, reload mỗi request. Tests xác nhận đổi identity thấy ngay không restart. Refresh thủ công sau Actions, không sửa scheduler.
+- PASS local: Compose/build/web/Caddy proxy, 378 pytest, 7 UI tests, 2 browser tests, compileall và offline Daily smoke. Không chạy Daily production hoặc gọi Gemini.
+- FAIL security gate: Trivy còn HIGH trong cả ba image; xem báo cáo scan. NOT TESTED: Azure VM, HTTPS public/renewal và peak resource trên VM 2 GiB.
+
+Kết luận vẫn **NOT READY cho public deploy** cho tới khi rủi ro scan được xử lý/review, rồi hoàn tất checklist VM/DNS/TLS. Không migration Daily Job.
