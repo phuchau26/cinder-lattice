@@ -1,4 +1,5 @@
 {$SITE_ADDRESS:http://:80} {
+	import /etc/caddy/auth.conf
 	encode gzip
 	request_body {
 		max_size 16KB

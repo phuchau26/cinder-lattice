@@ -14,6 +14,8 @@ services:
       API_KEY: ${API_KEY:-}
       GEMINI_MODEL: ${GEMINI_MODEL:-gemini-3.5-flash-lite}
       GEMINI_FILE_SEARCH_STORE_NAME: ${GEMINI_FILE_SEARCH_STORE_NAME:-}
+      CHAT_RATE_LIMIT: ${CHAT_RATE_LIMIT:-10}
+      CHAT_RATE_WINDOW_SECONDS: ${CHAT_RATE_WINDOW_SECONDS:-60}
       OPTIBOT_CHAT_CATALOGS: /app/data/web/assistant-catalog.json
     volumes:
       - type: bind
@@ -35,14 +37,22 @@ services:
     pids_limit: 96
     logging: *logging
   caddy:
-    image: caddy:2.11.2-alpine
+    image: caddy:2.11.9-alpine@sha256:003a97808e781aa9f7e75cc2f43d34d461099031faf5e20faefb9f61126836f0
     environment:
       SITE_ADDRESS: ${SITE_ADDRESS:-http://:80}
+      BASIC_AUTH_USER: ${BASIC_AUTH_USER:-support}
+      BASIC_AUTH_HASH: ${BASIC_AUTH_HASH:-}
     ports:
       - "${HOST_BIND:-127.0.0.1}:${HTTP_PORT:-8080}:80"
       - "${HOST_BIND:-127.0.0.1}:${HTTPS_PORT:-8443}:443"
     volumes:
       - ./deploy/Caddyfile:/etc/caddy/Caddyfile:ro
+      - type: bind
+        source: ${CADDY_AUTH_FILE:-./deploy/auth.disabled.caddy}
+        target: /etc/caddy/auth.conf
+        read_only: true
+        bind:
+          create_host_path: false
       - caddy_data:/data
       - caddy_config:/config
     depends_on:
