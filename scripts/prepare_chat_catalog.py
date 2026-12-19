@@ -1,6 +1,7 @@
 """Read a public Release checkpoint into a separate local chat catalog. No Gemini/writes to GitHub."""
 
 import argparse
+from datetime import datetime, timezone
 import hashlib
 import json
 import os
@@ -50,13 +51,14 @@ def prepare_catalog(repository, output, store):
             row = dict(entry['active'])
             row.update(id=int(article_id), status='ACTIVE', display_name=f"optibot-sha256-{row['sha256']}.md")
             rows.append(row)
-    catalog = {'store_name': store, 'files': rows,
+    catalog = {'store_name': store, 'files': rows, 'generated_at': datetime.now(timezone.utc).isoformat(),
                'source_checkpoint': {'asset_id': latest['id'], 'sha256': digest}}
     output = Path(output)
     output.parent.mkdir(parents=True, exist_ok=True)
     temporary = output.with_name(output.name + '.' + uuid4().hex + '.tmp')
     try:
         temporary.write_text(json.dumps(catalog, ensure_ascii=False, indent=2), encoding='utf-8')
+        temporary.chmod(0o644)  # Non-secret catalog must remain readable by container UID 10001.
         load_catalog([temporary], store)  # Reuse the same Article URL/identity validation as the CLI.
         temporary.replace(output)
     finally:

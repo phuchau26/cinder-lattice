@@ -102,3 +102,40 @@ def test_built_frontend_is_served_without_shadowing_api(tmp_path):
     with TestClient(web.create_app(lambda q: (reply(), {URL: None}), static_dir=tmp_path)) as client:
         assert '<h1>OptiBot</h1>' in client.get('/').text
         assert client.post('/api/chat', json={'message': 'Hello'}).status_code == 200
+
+
+def test_rate_limit_returns_retry_after_before_calling_assistant(monkeypatch):
+    monkeypatch.setenv('CHAT_RATE_LIMIT', '1')
+    answerer = MagicMock(return_value=(reply(), {URL: 'Guide'}))
+    with TestClient(web.create_app(answerer)) as client:
+        assert client.post('/api/chat', json={'message':'Help'}).status_code == 200
+        response = client.post('/api/chat', json={'message':'Help'}, headers={'X-Forwarded-For':'8.8.8.8'})
+        assert response.status_code == 429
+        assert 1 <= int(response.headers['Retry-After']) <= 60
+        assert client.get('/api/health').status_code == 200
+    answerer.assert_called_once()
+
+
+def test_catalog_atomic_refresh_is_visible_without_server_restart(monkeypatch, tmp_path):
+    import json
+    monkeypatch.setattr(web, 'load_dotenv', lambda path: None)
+    monkeypatch.setenv('GEMINI_API_KEY','test-only-placeholder')
+    monkeypatch.setenv('GEMINI_FILE_SEARCH_STORE_NAME','fileSearchStores/test')
+    path=tmp_path/'catalog.json'
+    monkeypatch.setenv('OPTIBOT_CHAT_CATALOGS',str(path))
+    def write(article_id):
+        url=f'https://support.optisigns.com/hc/en-us/articles/{article_id}-Guide'
+        row={'id':article_id,'title':'Guide','status':'ACTIVE','sha256':'a'*64,
+             'display_name':'optibot-sha256-'+'a'*64+'.md',
+             'document_name':'fileSearchStores/test/documents/doc','article_url':url}
+        temporary=tmp_path/'incoming.json'
+        temporary.write_text(json.dumps({'store_name':'fileSearchStores/test','files':[row]}))
+        temporary.replace(path)
+        return url
+    first=write(123)
+    monkeypatch.setattr(web.genai,'Client',MagicMock())
+    monkeypatch.setattr(web,'ask_assistant',lambda client,catalog,q: reply(urls=[catalog['files'][0]['article_url']]))
+    answerer=web.configured_answerer()
+    assert first in answerer('Help')[1]
+    second=write(456)
+    assert second in answerer('Help')[1] and first not in answerer('Help')[1]
