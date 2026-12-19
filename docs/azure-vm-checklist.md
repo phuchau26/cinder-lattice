@@ -22,17 +22,17 @@ Build trên máy đủ RAM, không build đồng thời Node/pip trên VM 2 GiB:
 
 ```bash
 docker compose --profile daily build
-docker compose pull caddy
+docker compose build caddy
 docker image inspect optibot-web:local optibot-daily:local
 # Lấy tên image Caddy kèm digest từ compose.yaml đã review.
-docker save optibot-web:local optibot-daily:local caddy:2.11.9-alpine | gzip > optibot-images.tar.gz
+docker save optibot-web:local optibot-daily:local optibot-caddy:local | gzip > optibot-images.tar.gz
 sha256sum optibot-images.tar.gz
 scp optibot-images.tar.gz admin@VM:/opt/optibot/
 ```
 
 - [ ] Chuyển source/config đúng commit tới `/opt/optibot`, không chuyển `.env` qua Git.
 - [ ] Verify archive checksum trên VM và `docker load < optibot-images.tar.gz`.
-- [ ] Image pin Caddy trong Compose phải resolve được sau load; có thể `docker compose pull caddy` nếu digest metadata không được giữ bởi archive. Không tự đổi tag/digest.
+- [ ] Image pin Caddy trong Compose phải resolve được sau load; có thể `docker compose build caddy` nếu digest metadata không được giữ bởi archive. Không tự đổi tag/digest.
 
 ## 4. Catalog: cung cấp và refresh, không upload lại dữ liệu
 
