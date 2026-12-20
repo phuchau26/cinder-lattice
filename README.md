@@ -24,6 +24,10 @@ python -m uvicorn src.web.app:app --host 127.0.0.1 --port 8000
 
 Open http://127.0.0.1:8000. Configure `GEMINI_API_KEY` (or `API_KEY`), `GEMINI_MODEL` and the existing `GEMINI_FILE_SEARCH_STORE_NAME`. Catalog preparation requires authenticated GitHub CLI and downloads a read-only checkpoint snapshot; it never creates a Store or uploads documents. Clones contain no secrets/generated datasets. See [web setup](docs/chat-web.md) and [VM checklist](docs/azure-vm-checklist.md).
 
+## Chunking Strategy
+
+Gemini splits uploaded Markdown server-side using explicit whitespace chunking: maximum **200 words per chunk**, with up to **20 words overlap** (`max_tokens_per_chunk=200`, `max_overlap_tokens=20`). The API defines these tokens as whitespace-separated words. Small passages target focused support retrieval; overlap retains nearby context across boundaries, without guaranteeing intact headings/code. Reports log file outcomes and `actual_embedded_chunk_count: null`: documented API/SDK responses expose document states/counts, not embedded chunk totals. No estimate is substituted. [Metrics and provider references](docs/ingestion-metrics.md).
+
 ## Assessment evidence
 
 - Assistant: [exact mandatory prompt](src/assistant/config.py), [real YouTube web screenshot](docs/screenshots/youtube-answer-web.png), [real CLI screenshot](docs/screenshots/youtube-answer-cli.png), [recorded answer and citations](docs/evidence/assistant-web-verification.json). Five actionable bullets, two verified Article URLs; historical real API evidence, **not AI Studio Playground**. Existing out-of-scope test refused an unrelated question.
