@@ -487,3 +487,28 @@ def test_runtime_budget_defers_articles_without_mutation(case):
     assert not case.state.data['articles']
     case.client.file_search_stores.upload_to_file_search_store.assert_not_called()
     case.client.file_search_stores.documents.delete.assert_not_called()
+
+
+def test_daily_metrics_new_skipped_and_unavailable_chunks(case):
+    first=case.run()
+    m=first['ingestion_metrics']
+    assert (m['total_input_files'],m['successfully_indexed_files'],m['newly_indexed_files'],m['failed_files'])==(1,1,1,0)
+    again=case.run()
+    assert again['ingestion_metrics']['skipped_files']==1
+    assert again['ingestion_metrics']['successfully_indexed_files']==1
+    assert again['ingestion_metrics']['newly_indexed_files']==0
+    assert again['ingestion_metrics']['actual_embedded_chunk_count'] is None
+    assert again['skipped']==1
+    path=case.root/'reports'/f"{again['execution_id']}.json"
+    assert json.loads(path.read_text())['ingestion_metrics']==again['ingestion_metrics']
+
+
+def test_daily_metrics_quota_failure_does_not_count_deferred_as_failed(case):
+    case.rows.append(article(2))
+    case.client.file_search_stores.upload_to_file_search_store.side_effect=HTTPError(429)
+    report=case.run()
+    metrics=report['ingestion_metrics']
+    assert metrics['total_input_files']==2
+    assert metrics['failed_files']==1 and report['deferred']==1
+    assert metrics['newly_indexed_files']==metrics['successfully_indexed_files']==0
+    assert metrics['actual_embedded_chunk_count'] is None

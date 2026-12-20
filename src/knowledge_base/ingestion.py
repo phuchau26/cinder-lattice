@@ -13,6 +13,7 @@ from google.genai import errors
 from . import FileSearchError
 from .store_manager import EMBEDDING_MODEL
 from .uploader import upload_markdown
+from .metrics import file_metrics, log_metrics
 
 LOGGER = logging.getLogger(__name__)
 
@@ -118,11 +119,17 @@ def ingest_manifest(client, store_name: str, manifest_path: Path, state_path: Pa
         ],
         "youtube_coverage": "Mentions alone do not establish coverage; review source instructions before claiming support.",
     }
+    def persist_report():
+        report['ingestion_metrics'] = file_metrics(
+            report['total_input'], report['active'], report['uploaded_new'], report['skipped'], report['failed'])
+        save_report(report_path, report)
+        log_metrics(LOGGER, report['ingestion_metrics'])
+
     LOGGER.info("Existing Store ID: %s; input files=%d", store_name, len(files))
-    save_report(report_path, report)
+    persist_report()
     for item, record in zip(files, report["files"]):
         record["status"] = "indexing"
-        save_report(report_path, report)
+        persist_report()
         try:
             if hashlib.sha256(item.path.read_bytes()).hexdigest() != item.sha256:
                 raise FileSearchError("Markdown changed after preflight; refusing to upload")
@@ -140,7 +147,7 @@ def ingest_manifest(client, store_name: str, manifest_path: Path, state_path: Pa
             if code in {401, 403, 429}:
                 report["halt_reason"] = "Authentication/access/quota rejected the request; remaining files are pending."
         report["pending"] -= 1
-        save_report(report_path, report)
+        persist_report()
         LOGGER.info("Progress: ACTIVE=%d, new=%d, skipped=%d, failed=%d, pending=%d",
                     report["active"], report["uploaded_new"], report["skipped"], report["failed"], report["pending"])
         if "halt_reason" in report:

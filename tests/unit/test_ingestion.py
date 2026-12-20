@@ -193,3 +193,27 @@ def test_real_query_verification_requires_expected_article_citation(client, repo
     query.assert_called_once_with(client, STORE, "question")
     assert result["answer"] == "Supported answer" and result["expected_article_cited"] is True
     assert verification.verify_query(client, report, "question", 99)["expected_article_cited"] is False
+
+
+def test_ingestion_file_metrics_are_additive_and_logged(client, batch, monkeypatch, caplog):
+    import logging
+    monkeypatch.setattr(ingestion, 'upload_markdown', Mock(side_effect=[UploadResult(STORE+'/documents/new', True), UploadResult(STORE+'/documents/old', False)]))
+    with caplog.at_level(logging.INFO):
+        report=run(client,batch)
+    metrics=report['ingestion_metrics']
+    assert (metrics['total_input_files'],metrics['successfully_indexed_files'],metrics['newly_indexed_files'],metrics['skipped_files'],metrics['failed_files'])==(2,2,1,1,0)
+    assert metrics['actual_embedded_chunk_count'] is None
+    assert metrics['max_tokens_per_chunk']==200 and metrics['max_overlap_tokens']==20
+    assert 'estimated_chunk_count' not in metrics
+    assert report['active']==2 and report['uploaded_new']==1  # Existing consumers remain compatible.
+    assert json.loads(batch.report.read_text())['ingestion_metrics']==metrics
+    assert '"actual_embedded_chunk_count": null' in caplog.text
+
+
+def test_failed_ingestion_does_not_count_unconfirmed_indexing(client, batch, monkeypatch):
+    monkeypatch.setattr(ingestion,'upload_markdown',Mock(side_effect=RuntimeError('not confirmed')))
+    report=run(client,batch)
+    assert report['ingestion_metrics']['successfully_indexed_files']==0
+    assert report['ingestion_metrics']['newly_indexed_files']==0
+    assert report['ingestion_metrics']['failed_files']==2
+    assert report['ingestion_metrics']['actual_embedded_chunk_count'] is None

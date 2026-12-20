@@ -12,6 +12,7 @@ from uuid import uuid4
 from src.cleaner.converter import render_article
 from src.knowledge_base import FileSearchError
 from src.knowledge_base.ingestion import save_report
+from src.knowledge_base.metrics import file_metrics, log_metrics
 from src.knowledge_base.uploader import upload_markdown
 from src.scraper.discovery import discover_articles
 from src.scraper.fetcher import fetch_article
@@ -115,10 +116,20 @@ def run_job(http, client, state, report_dir, *, page_size=100, max_pages=1000, t
               'skipped': 0, 'failed': 0, 'resumed': 0, 'articles': [], 'success': False}
     path = report_dir / (report['execution_id'] + '.json')
 
+    input_total = 0
+
+    def persist_report():
+        rows = report['articles']
+        successful = [row for row in rows if row['status'] != 'failed' and row.get('indexing') == 'ACTIVE']
+        new = sum(row.get('upload_status') == 'uploaded_new' for row in successful)
+        report['ingestion_metrics'] = file_metrics(input_total, len(successful), new, report['skipped'], report['failed'])
+        save_report(path, report)
+        log_metrics(LOGGER, report['ingestion_metrics'])
+
     def record(row):
         report['articles'].append(row)
         report[row['status']] += 1
-        save_report(path, report)
+        persist_report()
         LOGGER.info('Article %s: %s; upload=%s indexing=%s', row['id'], row['status'],
                     row.get('upload_status', 'not_started'), row.get('indexing', 'unconfirmed'))
 
@@ -127,11 +138,13 @@ def run_job(http, client, state, report_dir, *, page_size=100, max_pages=1000, t
         retry_read(lambda: client.file_search_stores.get(name=state.store_name))
         discovered_ids = set()
         def page_seen(number, payload):
+            nonlocal input_total
             check_deadline(deadline)
             discovered_ids.update(a['id'] for a in payload.get('articles', []) if isinstance(a, dict) and type(a.get('id')) is int)
             report['total_discovered'] = len(discovered_ids)
+            input_total = len(discovered_ids)
             report['pages_fetched'] = number
-            save_report(path, report)
+            persist_report()
         discovery = discover_articles(http, limit=2**63-1, page_size=page_size, max_pages=max_pages, on_page=page_seen)
         if discovery.more_available:
             raise FileSearchError('Incomplete discovery; job cannot claim a full synchronization')
@@ -139,6 +152,7 @@ def run_job(http, client, state, report_dir, *, page_size=100, max_pages=1000, t
         report['duplicates_skipped'] = discovery.duplicates_skipped
         ids = [a.id for a in discovery.articles]
         ids += [int(k) for k, v in state.data['articles'].items() if v.get('pending') and int(k) not in ids]
+        input_total = len(ids)
         for article_id in ids:
             try:
                 check_deadline(deadline, reserve=article_reserve)
@@ -198,5 +212,5 @@ def run_job(http, client, state, report_dir, *, page_size=100, max_pages=1000, t
     finally:
         report['finished_at'] = datetime.now(timezone.utc).isoformat()
         report['duration_seconds'] = round(time.monotonic() - started, 3)
-        save_report(path, report)
+        persist_report()
     return report
