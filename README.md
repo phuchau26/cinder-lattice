@@ -2,7 +2,13 @@
 
 Python Help Center crawler → HTML/Markdown cleaner → incremental Gemini File Search ingestion → grounded OptiBot assistant. React/FastAPI provides an optional demonstration UI; Docker Daily Job runs once and exits.
 
-**Public demo:** https://cinder-lattice.duckdns.org — Azure VM, Japan East (deployment reported by owner). HTTPS certificate and Basic Auth challenge verified; request demo credentials privately. Do not publish passwords/API keys. **Submission branch:** `chore/azure-vm-deployment-readiness`; newer fixes are not all merged into `main`.
+## Live Demo
+
+**Live Demo:** [https://cinder-lattice.duckdns.org](https://cinder-lattice.duckdns.org)
+
+Access credentials are provided separately to the reviewer.
+
+Hosted on an Azure VM in Japan East. HTTPS certificate and Basic Auth challenge verified.
 
 ## Run locally
 
