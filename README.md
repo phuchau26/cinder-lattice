@@ -6,7 +6,7 @@ Python Help Center crawler → HTML/Markdown cleaner → incremental Gemini File
 
 **Live Demo:** [https://cinder-lattice.duckdns.org](https://cinder-lattice.duckdns.org)
 
-Access credentials are provided separately to the reviewer.
+Access credentials for the live demo are provided in the submission email.
 
 Hosted on an Azure VM in Japan East. HTTPS certificate and Basic Auth challenge verified.
 
